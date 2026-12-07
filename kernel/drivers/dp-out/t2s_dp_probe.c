@@ -149,8 +149,9 @@ static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
 		m1 = readl(dp->ctrl + DP_AUX_MONITOR_1);
 		m2 = readl(dp->ctrl + DP_AUX_MONITOR_2);
 		if ((m1 & DP_AUX_CMD_STATUS) || m2) {
-			dev_dbg(dp->dev, "AUX attempt %d status m1=%#x m2=%#x\n",
-				attempt, m1, m2);
+			dev_info(dp->dev, "AUX attempt %d status m1=%#x m2=%#x\n",
+				 attempt, m1, m2);
+			msleep(10);
 			continue;
 		}
 		for (i = 0; i < len; i++) {
@@ -166,19 +167,28 @@ static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
 
 static int t2s_dp_mux_on(struct t2s_dp *dp, int orient)
 {
-	int dir;
+	int dir, sbu, pn;
 
 	if (dp->aux_oe)
 		gpiod_set_value(dp->aux_oe, 0);	/* vendor: OE low = aux switch on */
 	msleep(100);
-	dir = orient;
-	if (dir < 0 && dp->usb_dir)
-		dir = gpiod_get_value(dp->usb_dir);
-	if (dir < 0)
-		dir = 0;
+	/* orient: -1 auto (usb_dir pin for both), 0:(sbu0,pn0) 1:(sbu1,pn1)
+	 * 2:(sbu0,pn1) 3:(sbu1,pn0). Vendor: sbu_sel = usb_dir level. */
+	if (orient >= 0 && orient <= 3) {
+		sbu = (orient == 1 || orient == 3) ? 1 : 0;
+		pn = (orient == 1 || orient == 2) ? 1 : 0;
+		dir = orient;
+	} else {
+		dir = dp->usb_dir ? gpiod_get_value(dp->usb_dir) : 0;
+		if (dir < 0)
+			dir = 0;
+		sbu = dir;
+		pn = dir;
+	}
 	if (dp->sbu_sel)
-		gpiod_set_value(dp->sbu_sel, dir ? 1 : 0);	/* vendor: sbu_sel = usb_dir */
-	t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_PN_INV, dir ? DP_AUX_PN_INV : 0);
+		gpiod_set_value(dp->sbu_sel, sbu);
+	t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_PN_INV, pn ? DP_AUX_PN_INV : 0);
+	dev_info(dp->dev, "mux on: sbu_sel=%d pn_inv=%d (oe=0)\n", sbu, pn);
 	return dir;
 }
 
