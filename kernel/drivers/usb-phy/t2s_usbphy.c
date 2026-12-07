@@ -197,8 +197,22 @@ static int t2s_usbphy_charger_vbus(struct t2s_usbphy *p, bool host)
 {
 	int ret;
 
-	if (!p->charger)
-		return 0;
+	/* The PHY probes long before the I2C charger client is created,
+	 * so the probe-time lookup usually misses. Retry lazily here:
+	 * by the time userspace flips the role, everything has probed.
+	 */
+	if (!p->charger) {
+		struct device_node *cnp = of_parse_phandle(p->dev->of_node,
+							   "charger", 0);
+
+		if (cnp) {
+			p->charger = of_find_i2c_device_by_node(cnp);
+			of_node_put(cnp);
+		}
+		if (!p->charger)
+			return 0;
+		dev_info(p->dev, "MAX77705 charger found (late lookup)\n");
+	}
 
 	ret = t2s_chg_update_bits(p, CHG_REG_CNFG06, CHGPROT_MASK,
 				  CHGPROT_UNLOCKED);
