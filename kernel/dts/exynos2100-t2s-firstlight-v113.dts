@@ -1546,6 +1546,11 @@ tsp_attn_irq: tsp-attn-irq {
 			compatible = "t2s,acpm-rtc";
 		};
 
+		/* v124: ACPM DVFS cpufreq (retry of v100, defensive version) */
+		cpufreq {
+			compatible = "t2s,acpm-cpufreq";
+		};
+
 		/* v88: side power button = S2MPS23 PWRON, STATUS1 (0x0e) bit 0,
 		 * ACPM ch2 / PMIC page (type 1) / speedy chan 0 - same read as
 		 * the XNU s21 keys (s21xnu patch 0125) and the t2s-poweroff node.

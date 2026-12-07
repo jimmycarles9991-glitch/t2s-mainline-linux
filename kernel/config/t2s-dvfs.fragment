@@ -1,0 +1,6 @@
+# v124: CPUFreq retry (t2s_acpm_cpufreq, ACPM DVFS ch5). Defensive first
+# bring-up: ondemand default (NOT performance - v100 pinned max clocks
+# at boot and died ~6 s in), driver clamps policy->max to boot OPPs.
+CONFIG_CPU_FREQ=y
+CONFIG_CPU_FREQ_STAT=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y

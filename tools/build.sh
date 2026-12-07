@@ -1,4 +1,7 @@
 #!/bin/sh
+# v124:=v123 + cpufreq retry (t2s_acpm_cpufreq): cached-rate .get (no
+#       mailbox reads), policy->max clamped to boot OPPs, ondemand default,
+#       breadcrumbs. v100 died ~6s in (likely performance-gov max boost).
 # v123d: ROOT CAUSE of panel flash bug (journal-proven): refresh work
 #       queued "48 Hz" at blank/shutdown (vrefresh=0 bucketed to 48),
 #       writing v98 AOR/VFP config to the sleeping panel. 48 path
@@ -310,7 +313,7 @@ OUT=artifacts/boot-mainline121usb.img
 DTB=artifacts/t2s-kexec-safe.dtb
 [ -f "$STOCK" ] || { echo "no stock image at $STOCK (set STOCK=...)"; exit 1; }
 [ "$(grep -c 's21 probe stub' "$STOCK")" = 0 ] || { echo "$STOCK already contains the stub"; exit 1; }
-for f in kernel/drivers/acpm-pmic/t2s_acpm_rtc.c kernel/drivers/acpm-pmic/t2s_acpm_peek.c kernel/patches/0001-pinctrl-samsung-add-exynos2100.patch kernel/patches/0002-watchdog-s3c2410-add-exynos2100.patch kernel/patches/0005-arm64-smp-park-after-psci-cpu-off.patch kernel/config/t2s-v13.fragment kernel/config/t2s-v17.fragment kernel/config/t2s-v19.fragment kernel/config/t2s-v20.fragment kernel/config/t2s-v22.fragment kernel/config/t2s-v21.fragment kernel/config/t2s-v24.fragment kernel/config/t2s-v26.fragment kernel/config/t2s-v27.fragment kernel/config/t2s-bt.fragment kernel/config/t2s-v29.fragment kernel/config/t2s-v30.fragment kernel/config/t2s-usbhost.fragment kernel/config/t2s-bthid.fragment kernel/config/t2s-kexec.fragment kernel/config/t2s-scanout.fragment kernel/config/t2s-haptics.fragment kernel/config/t2s-gyro.fragment kernel/config/t2s-v88.fragment kernel/drivers/ufs/ufs-e2100-drv.c kernel/drivers/regulator-s2dos05/t2s_s2dos05.c kernel/drivers/usb-phy/t2s_usbphy.c kernel/drivers/acpm-pmic/t2s_poweroff.c kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c kernel/drivers/acpm-pmic/t2s_s2mps23_ldo25.c kernel/drivers/display-backlight/t2s_s6e3fab_bl.c kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c kernel/drivers/dp-out/t2s_dp_probe.c kernel/config/t2s-dp.fragment rootfs/init.c kernel/drivers/acpm-pmic/t2s_fmp.c rootfs/rootfs.sh.in rootfs/initramfs.list kernel/dts/exynos2100-t2s-firstlight-v113.dts kernel/config/t2s.fragment bootloader/pack.py firmware/cs40l25a/cs40l20.bin firmware/cs40l25a/cs40l25a.wmfw firmware/cs40l25a/cs40l25a_exc.bin firmware/cs40l25a/cs40l25a_f0.bin; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
+for f in kernel/drivers/acpm-pmic/t2s_acpm_rtc.c kernel/drivers/acpm-pmic/t2s_acpm_peek.c kernel/patches/0001-pinctrl-samsung-add-exynos2100.patch kernel/patches/0002-watchdog-s3c2410-add-exynos2100.patch kernel/patches/0005-arm64-smp-park-after-psci-cpu-off.patch kernel/config/t2s-v13.fragment kernel/config/t2s-v17.fragment kernel/config/t2s-v19.fragment kernel/config/t2s-v20.fragment kernel/config/t2s-v22.fragment kernel/config/t2s-v21.fragment kernel/config/t2s-v24.fragment kernel/config/t2s-v26.fragment kernel/config/t2s-v27.fragment kernel/config/t2s-bt.fragment kernel/config/t2s-v29.fragment kernel/config/t2s-v30.fragment kernel/config/t2s-usbhost.fragment kernel/config/t2s-bthid.fragment kernel/config/t2s-kexec.fragment kernel/config/t2s-scanout.fragment kernel/config/t2s-haptics.fragment kernel/config/t2s-gyro.fragment kernel/config/t2s-v88.fragment kernel/drivers/ufs/ufs-e2100-drv.c kernel/drivers/regulator-s2dos05/t2s_s2dos05.c kernel/drivers/usb-phy/t2s_usbphy.c kernel/drivers/acpm-pmic/t2s_poweroff.c kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c kernel/drivers/acpm-pmic/t2s_s2mps23_ldo25.c kernel/drivers/display-backlight/t2s_s6e3fab_bl.c kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c kernel/drivers/dp-out/t2s_dp_probe.c kernel/config/t2s-dp.fragment kernel/drivers/cpufreq/t2s_acpm_cpufreq.c kernel/config/t2s-dvfs.fragment rootfs/init.c kernel/drivers/acpm-pmic/t2s_fmp.c rootfs/rootfs.sh.in rootfs/initramfs.list kernel/dts/exynos2100-t2s-firstlight-v113.dts kernel/config/t2s.fragment bootloader/pack.py firmware/cs40l25a/cs40l20.bin firmware/cs40l25a/cs40l25a.wmfw firmware/cs40l25a/cs40l25a_exc.bin firmware/cs40l25a/cs40l25a_f0.bin; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
 grep -q shrank bootloader/pack.py || { echo "bootloader/pack.py is not the fixed one"; exit 1; }
 
 # v17: the kernel PHY driver owns the USB PHY now; comment out the boot-time userspace phy_full() call (monitor 'p' still has it).
@@ -377,6 +380,7 @@ cp ../kernel/drivers/display-backlight/t2s_s6e3fab_bl.c drivers/video/backlight/
 cp ../kernel/drivers/regulator-s2dos05/t2s_s2dos05.c drivers/regulator/t2s_s2dos05.c
 cp ../kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c drivers/leds/t2s_s2mpb02_torch.c
 cp ../kernel/drivers/dp-out/t2s_dp_probe.c drivers/gpu/drm/t2s_dp_probe.c
+cp ../kernel/drivers/cpufreq/t2s_acpm_cpufreq.c drivers/cpufreq/t2s_acpm_cpufreq.c
 grep -q T2S_CS40L2X drivers/input/misc/Kconfig || printf 'config T2S_CS40L2X\n\tbool "t2s cs40l2x deps"\n\tselect FW_LOADER\n\tselect FW_CS_DSP\n' >> drivers/input/misc/Kconfig
 sed -i '/^obj-y += cs40l2x_s1\.o$/d' drivers/input/misc/Makefile
 grep -q t2s_s2dos05 drivers/regulator/Makefile || echo "obj-y += t2s_s2dos05.o" >> drivers/regulator/Makefile
@@ -387,6 +391,7 @@ grep -q t2s_s2mps23_ldo25 drivers/regulator/Makefile || echo "obj-y += t2s_s2mps
 grep -q t2s_s6e3fab_bl drivers/video/backlight/Makefile || echo "obj-y += t2s_s6e3fab_bl.o" >> drivers/video/backlight/Makefile
 grep -q t2s_s2mpb02_torch drivers/leds/Makefile || echo "obj-y += t2s_s2mpb02_torch.o" >> drivers/leds/Makefile
 grep -q t2s_dp_probe drivers/gpu/drm/Makefile || echo "obj-y += t2s_dp_probe.o" >> drivers/gpu/drm/Makefile
+grep -q t2s_acpm_cpufreq drivers/cpufreq/Makefile || echo 'obj-\$(CONFIG_CPU_FREQ) += t2s_acpm_cpufreq.o' >> drivers/cpufreq/Makefile
 grep -q t2s_acpm_peek drivers/firmware/Makefile || echo "obj-y += t2s_acpm_peek.o" >> drivers/firmware/Makefile
 grep -q t2s_usbphy drivers/phy/Makefile || echo 'obj-\$(CONFIG_GENERIC_PHY) += t2s_usbphy.o' >> drivers/phy/Makefile
 grep -q t2s_fmp drivers/firmware/Makefile || echo "obj-y += t2s_fmp.o" >> drivers/firmware/Makefile
@@ -407,6 +412,7 @@ scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-haptics.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-gyro.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v88.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dp.fragment
+scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
 # v89: no t2s-v84-nodrm.fragment - DRM, Panfrost and the scanout driver stay on.
 \$M olddefconfig
 # v89: DRM/GPU back on (GDM needs /dev/dri). All four must be =y.
@@ -414,6 +420,7 @@ for k in DRM DRM_PANFROST DRM_EXYNOS2100_SCANOUT DRM_UDL; do
   grep -qE "^CONFIG_\$k=y" .config || { echo "FATAL: CONFIG_\$k not enabled (GDM needs /dev/dri)"; grep -nE "CONFIG_(DRM|DRM_PANFROST|DRM_SIMPLEDRM|DRM_EXYNOS2100_SCANOUT|FB_SIMPLE)[= ]" .config; exit 1; }
 done
 grep -qE "^CONFIG_EXYNOS_IOMMU=y" .config || { echo "FATAL: EXYNOS_IOMMU not in .config"; grep -nE "CONFIG_(IOMMU_SUPPORT|EXYNOS_IOMMU|COMPILE_TEST|ARCH_EXYNOS|WERROR)[= ]" .config; exit 1; }
+grep -qE "^CONFIG_CPU_FREQ=y" .config || { echo "FATAL: CONFIG_CPU_FREQ not enabled (cpufreq retry needs it)"; grep -nE "CONFIG_CPU_FREQ" .config | head; exit 1; }
 grep -qE '^CONFIG_INPUT_CS40L2X=y$' .config || { echo "FATAL: INPUT_CS40L2X not enabled"; exit 1; }
 grep -qE '^CONFIG_SND_SOC_SAMSUNG_ABOX=y$' .config || { echo "FATAL: SND_SOC_SAMSUNG_ABOX not enabled"; exit 1; }
 grep -qE '^CONFIG_SND_SOC_EXYNOS2100_MADERA=y$' .config || { echo "FATAL: SND_SOC_EXYNOS2100_MADERA not enabled"; exit 1; }
