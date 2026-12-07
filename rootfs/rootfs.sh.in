@@ -1,0 +1,101 @@
+# Runs under busybox sh from init (pid 1 forks it). Receives an Arch Linux ARM tarball on TCP 2324 into a tmpfs, adds
+# USB-network/ssh/serial-getty config, then creates /go so pid 1 switch_roots into it. Log: /rootfs.log (monitor: c /rootfs.log)
+exec >>/rootfs.log 2>&1
+B=/bin/busybox
+$B --install -s /bin
+export PATH=/bin:/sbin
+date -s @@EPOCH@ >/dev/null 2>&1   # build time, so pacman signature checks pass before NTP
+echo "rootfs.sh start $(date 2>/dev/null)"
+mkdir -p /newroot /tmp
+# v27: boot from /android/linux/rootfs.img (userdata f2fs) if usable, else fall through to the tarball push
+IMGBOOT=0
+mkdir -p /dev /android /newroot
+[ -e /dev/loop-control ] || mount -t devtmpfs devtmpfs /dev 2>/dev/null
+i=0; while [ ! -b /dev/sda34 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+if [ -b /dev/sda34 ] && mount -t f2fs -o rw,noatime /dev/sda34 /android; then
+  if [ -f /android/linux/rootfs.img ] && [ ! -e /android/linux/FORCE_PUSH ]; then
+    if mount -t ext4 -o loop,rw /android/linux/rootfs.img /newroot; then
+      if [ -e /newroot/sbin/init ]; then
+        mkdir -p /newroot/mnt/android-data
+        mount --move /android /newroot/mnt/android-data && IMGBOOT=1
+      fi
+      [ $IMGBOOT = 1 ] || umount /newroot
+    fi
+  fi
+  [ $IMGBOOT = 1 ] || umount /android
+fi
+if [ $IMGBOOT = 1 ]; then echo "[v27] root = rootfs.img"; touch /go; exit 0; fi
+echo "[v27] image boot skipped, falling back to tarball push"
+mount -t tmpfs -o size=3g,mode=755 tmpfs /newroot || { echo "tmpfs mount failed"; exit 1; }
+echo "waiting for tarball on tcp/2324 (host: cat ArchLinuxARM-aarch64-latest.tar.gz > /dev/tcp/10.21.0.2/2324)"
+while ! ip link show usb0 >/dev/null 2>&1; do sleep 1; done
+nc -l -p 2324 | tar -xzf - -C /newroot
+echo "extract done, free space:"; df -k /newroot
+[ -e /newroot/etc/os-release ] && [ -e /newroot/usr/lib/systemd/systemd ] || { echo "rootfs incomplete - NOT switching"; exit 1; }
+
+R=/newroot
+# static address for the gadget NIC (the ALARM default 20-wired.network matches eth0 only, but remove it to be safe)
+rm -f $R/etc/systemd/network/20-wired.network
+mkdir -p $R/etc/systemd/network
+cat > $R/etc/systemd/network/10-usb.network <<NET
+[Match]
+Name=usb0
+
+[Network]
+Address=10.21.0.2/24
+Gateway=10.21.0.1
+DNS=1.1.1.1
+NET
+# no fstab entries (nothing to mount yet) so systemd does not wait on missing devices
+: > $R/etc/fstab
+# serial console on the USB ACM port + ssh
+mkdir -p $R/etc/systemd/system/getty.target.wants $R/etc/systemd/system/multi-user.target.wants
+ln -sf /usr/lib/systemd/system/serial-getty@.service $R/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service
+ln -sf /usr/lib/systemd/system/sshd.service $R/etc/systemd/system/multi-user.target.wants/sshd.service
+ln -sf /usr/lib/systemd/system/systemd-networkd.service $R/etc/systemd/system/multi-user.target.wants/systemd-networkd.service
+mkdir -p $R/etc/ssh/sshd_config.d
+printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > $R/etc/ssh/sshd_config.d/10-usb.conf
+echo t2s > $R/etc/hostname
+# no Landlock/alpm sandbox needed until the kernel has it (v11 config adds it, harmless either way)
+grep -q "^DisableSandbox" $R/etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' $R/etc/pacman.conf
+rm -f $R/etc/resolv.conf; echo "nameserver 1.1.1.1" > $R/etc/resolv.conf
+# v75: kexec support - kernel already has CONFIG_KEXEC=y; add the userland tool
+# (installed on first boot via oneshot, network-online so pacman can fetch) and
+# a helper that direct-boots an Image+DTB.
+mkdir -p $R/etc/systemd/system/multi-user.target.wants
+cat > $R/etc/systemd/system/install-kexec.service <<SRV
+[Unit]
+Description=Install kexec-tools (one shot)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/usr/bin/kexec
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacman -Sy --noconfirm --needed kexec-tools
+ExecStartPost=/usr/bin/touch /usr/bin/kexec || true
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+SRV
+ln -sf ../install-kexec.service $R/etc/systemd/system/multi-user.target.wants/install-kexec.service
+cat > $R/usr/local/sbin/kexec-boot <<'KE'
+#!/bin/sh
+# kexec-boot <Image> [dtb] [extra cmdline args]
+# Default: /boot/Image + /boot/t2s.dtb (or t2s-audio-fwpath.dtb), reused cmdline.
+IMG=${1:-/boot/Image}
+DTB=${2:-$( [ -f /boot/t2s-audio-fwpath.dtb ] && echo /boot/t2s-audio-fwpath.dtb || echo /boot/t2s.dtb )}
+[ -f "$IMG" ] || { echo "no image: $IMG"; exit 1; }
+[ -f "$DTB" ] || { echo "no dtb: $DTB"; exit 1; }
+echo "kexec -l $IMG --dtb $DTB --reuse-cmdline"
+sync
+kexec -l "$IMG" --dtb "$DTB" --reuse-cmdline || exit 1
+echo "loaded; executing (system goes down NOW, no clean shutdown)"
+# best effort: unmount Android data so the next kernel sees a clean fs
+umount /mnt/android-data 2>/dev/null
+kexec -e
+KE
+chmod 755 $R/usr/local/sbin/kexec-boot
+touch /go
+echo "ready: /go created"

@@ -1,0 +1,100 @@
+diff --git a/Documentation/devicetree/bindings/watchdog/samsung-wdt.yaml b/Documentation/devicetree/bindings/watchdog/samsung-wdt.yaml
+index 41aee1655..d4f30b8e1 100644
+--- a/Documentation/devicetree/bindings/watchdog/samsung-wdt.yaml
++++ b/Documentation/devicetree/bindings/watchdog/samsung-wdt.yaml
+@@ -23,6 +23,7 @@ properties:
+           - samsung,exynos5250-wdt                # for Exynos5250
+           - samsung,exynos5420-wdt                # for Exynos5420
+           - samsung,exynos7-wdt                   # for Exynos7
++          - samsung,exynos2100-wdt                # for Exynos2100
+           - samsung,exynos850-wdt                 # for Exynos850
+           - samsung,exynos990-wdt                 # for Exynos990
+           - samsung,exynosautov9-wdt              # for Exynosautov9
+@@ -99,6 +100,7 @@ allOf:
+           contains:
+             enum:
+               - samsung,exynos990-wdt
++              - samsung,exynos2100-wdt
+     then:
+       properties:
+         clocks:
+diff --git a/drivers/watchdog/s3c2410_wdt.c b/drivers/watchdog/s3c2410_wdt.c
+index e31f93db0..8a91e5340 100644
+--- a/drivers/watchdog/s3c2410_wdt.c
++++ b/drivers/watchdog/s3c2410_wdt.c
+@@ -88,6 +88,13 @@
+ #define EXYNOS990_CLUSTER2_NONCPU_INT_EN	0x1644
+ #define EXYNOS990_CLUSTER2_WDTRESET_BIT		23
+ 
++#define EXYNOS2100_CLUSTER0_NONCPU_OUT		0x1220
++#define EXYNOS2100_CLUSTER0_NONCPU_INT_EN	0x1244
++#define EXYNOS2100_CLUSTER2_NONCPU_OUT		0x1720
++#define EXYNOS2100_CLUSTER2_NONCPU_INT_EN	0x1744
++#define EXYNOS2100_CLUSTER0_WDTRESET_BIT	24
++#define EXYNOS2100_CLUSTER2_WDTRESET_BIT	25
++
+ /**
+  * DOC: Quirk flags for different Samsung watchdog IP-cores
+  *
+@@ -292,6 +299,33 @@ static const struct s3c2410_wdt_variant drv_data_exynos990_cl2 = {
+ 		  QUIRK_HAS_DBGACK_BIT,
+ };
+ 
++/* Values taken from the vendor (SM-G996B) kernel: exynos2100-v1/v2-wdt */
++static const struct s3c2410_wdt_variant drv_data_exynos2100_cl0 = {
++	.mask_reset_reg = EXYNOS2100_CLUSTER0_NONCPU_INT_EN,
++	.mask_bit = 2,
++	.mask_reset_inv = true,
++	.rst_stat_reg = EXYNOS5_RST_STAT_REG_OFFSET,
++	.rst_stat_bit = EXYNOS2100_CLUSTER0_WDTRESET_BIT,
++	.cnt_en_reg = EXYNOS2100_CLUSTER0_NONCPU_OUT,
++	.cnt_en_bit = 9,
++	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET |
++		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_CNT_EN |
++		  QUIRK_HAS_DBGACK_BIT,
++};
++
++static const struct s3c2410_wdt_variant drv_data_exynos2100_cl2 = {
++	.mask_reset_reg = EXYNOS2100_CLUSTER2_NONCPU_INT_EN,
++	.mask_bit = 3,
++	.mask_reset_inv = true,
++	.rst_stat_reg = EXYNOS5_RST_STAT_REG_OFFSET,
++	.rst_stat_bit = EXYNOS2100_CLUSTER2_WDTRESET_BIT,
++	.cnt_en_reg = EXYNOS2100_CLUSTER2_NONCPU_OUT,
++	.cnt_en_bit = 7,
++	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET |
++		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_CNT_EN |
++		  QUIRK_HAS_DBGACK_BIT,
++};
++
+ static const struct s3c2410_wdt_variant drv_data_exynosautov9_cl0 = {
+ 	.mask_reset_reg = EXYNOS850_CLUSTER0_NONCPU_INT_EN,
+ 	.mask_bit = 2,
+@@ -381,6 +415,8 @@ static const struct of_device_id s3c2410_wdt_match[] = {
+ 	  .data = &drv_data_exynos5420 },
+ 	{ .compatible = "samsung,exynos7-wdt",
+ 	  .data = &drv_data_exynos7 },
++	{ .compatible = "samsung,exynos2100-wdt",
++	  .data = &drv_data_exynos2100_cl0 },
+ 	{ .compatible = "samsung,exynos850-wdt",
+ 	  .data = &drv_data_exynos850_cl0 },
+ 	{ .compatible = "samsung,exynos990-wdt",
+@@ -708,7 +744,8 @@ s3c2410_get_wdt_drv_data(struct platform_device *pdev, struct s3c2410_wdt *wdt)
+ 	    variant == &drv_data_exynosautov9_cl0 ||
+ 	    variant == &drv_data_gs101_cl0 ||
+ 	    variant == &drv_data_exynosautov920_cl0 ||
+-	    variant == &drv_data_exynos990_cl0) {
++	    variant == &drv_data_exynos990_cl0 ||
++	    variant == &drv_data_exynos2100_cl0) {
+ 		u32 index;
+ 		int err;
+ 
+@@ -733,6 +770,8 @@ s3c2410_get_wdt_drv_data(struct platform_device *pdev, struct s3c2410_wdt *wdt)
+ 		case 2:
+ 			if (variant == &drv_data_exynos990_cl0)
+ 				variant = &drv_data_exynos990_cl2;
++			else if (variant == &drv_data_exynos2100_cl0)
++				variant = &drv_data_exynos2100_cl2;
+ 			break;
+ 		default:
+ 			return dev_err_probe(dev, -EINVAL, "wrong cluster index: %u\n", index);

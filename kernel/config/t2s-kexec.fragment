@@ -1,0 +1,7 @@
+CONFIG_SUSPEND=y
+CONFIG_PM_SLEEP=y
+CONFIG_KEXEC=y
+# v75: kexec_load places the new Image at a different physical address than the
+#      running one - the kernel must be relocatable for arm64 kexec to work.
+CONFIG_RELOCATABLE=y
+CONFIG_HOTPLUG_CPU=y

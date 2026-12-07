@@ -1,1 +1,103 @@
-# t2s-mainline-linux
+# Mainline Linux on the Samsung Galaxy S21+ (Exynos 2100, "t2s")
+
+A hand-built Arch Linux ARM system on a custom mainline kernel running on the
+Samsung Galaxy S21+ (SM-G996B, codename `t2s`, Exynos 2100). It boots to a
+GPU-accelerated desktop with internal UFS storage, multi-touch, Wi-Fi, and USB
+networking/SSH as the recovery path. Audio (ABOX Calliope DSP) is in progress.
+
+This repository is the reproducible, shareable subset of that project: the
+drivers, patches, device tree, kernel config fragments, build and flash
+tooling, and the full technical write-ups in `docs/`.
+
+No proprietary firmware or personal data is included. Samsung/Broadcom
+firmware, NVRAM, partition dumps, IMEI/EFS, and stock images are not in this
+repo. See [`firmware/`](#firmware) for how to supply what you need from your
+own device, and `reference/` (gitignored, local only) holds the stock kernel
+tree and dumps used while developing.
+
+## What works
+
+| Subsystem | Status | Key to making it work |
+| --- | --- | --- |
+| Mainline boot to Arch Linux ARM (systemd) | working | custom kernel + s21stub-packaged boot image + initramfs |
+| Display (60/120 Hz switching) | working | Exynos2100 scanout driver over the bootloader-lit DSIM, vendor DCS rate sequences |
+| Brightness | working | `s6e3fab-bl` backlight driver, vendor DBV table over DSIM command registers |
+| GPU (Mali-G78) | working | Panfrost + Mesa G78 model (see `mesa/`), `/dev/dri` required for Wayland |
+| Onboard UFS root/storage | working | custom `ufs-e2100` host driver (`kernel/drivers/ufs/`) |
+| USB networking and SSH | working | USB composite gadget; the recovery path if anything else breaks |
+| Touch (S2DOS05) | working | display sub-PMIC LDOs on the second I2C/USI bus |
+| Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
+| Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
+| Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment` |
+| Audio (ABOX Calliope DSP) | in progress | DSP firmware loads and the front-end was brought up; back-end graph still faults at DSP "Go processing" — see `docs/AUDIO_STATUS.md` |
+| CPU DVFS | not yet | ACPM cpufreq experiment hung at boot and was removed (v101); clusters run at fixed boot clocks |
+| Modem, cameras | not done | — |
+
+## Repo layout
+
+```
+docs/                  All write-ups: S21_Exynos2100.md (full notes), PROJECT_STATUS.md, AUDIO_STATUS.md
+kernel/
+  patches/             Kernel source deltas applied by the build (0001-0005 small fixes, plus 0100-t2s-intree.patch:
+                       the working-tree delta — ABOX audio, sensorhub, sec_input touch, CS40L2X, S2MPU, scanout, PCIe Wi-Fi)
+  config/              Kernel config fragments merged by tools/build.sh (t2s.fragment + per-version fragments)
+  dts/                 Device tree: exynos2100-t2s-firstlight-v112.dts (current) and v111
+  drivers/
+    acpm-pmic/         ACPM mailbox drivers: PMIC RTC, PMIC peek, power-off, PMIC power key, SMC trigger
+    regulator-s2dos05/ S2DOS05 display sub-PMIC regulator (touch power)
+    usb-phy/           Exynos2100 USB2 PHY driver
+    display-backlight/ S6E3FA/B panel backlight driver (DSIM DCS)
+    ufs/               Exynos2100 UFS host driver (plus stride128-good / final-candidate alternates)
+bootloader/            s21stub: the boot-image stub packer (pack.py) and the aarch64 stub source
+rootfs/                Initramfs: init.c (pid 1), rootfs.sh.in (tarball receiver), initramfs.list
+tools/                 Build and flash tooling: build.sh, flash.sh, pushroot.sh, device-tests/
+firmware/              What firmware blobs are needed and where to get them (no blobs shipped)
+mesa/                  Mesa source tree used for the Panfrost G78 model (patch_mesa_g78.py at its root)
+artifacts/             Local build outputs (boot images, Image, DTBs) — gitignored
+reference/             Local-only reference material (stock kernel, stock DT dump, vendor zips) — gitignored
+linux/                 Mainline working tree the build runs against — gitignored, clone it fresh (see docs/build-and-flash.md)
+```
+
+## Build and flash
+
+See [`docs/build-and-flash.md`](docs/build-and-flash.md). The short version:
+
+```sh
+# clone a mainline tree into linux/ (see docs/build-and-flash.md for the exact base)
+./tools/build.sh     # needs a stock boot image: STOCK=~/shtuff/s21-safe/boot-stock.img by default
+./tools/flash.sh     # flashes artifacts/boot-mainline119probe.img from Android (adb + su + dd), reboot, USB NIC + NAT
+./tools/pushroot.sh  # streams the Arch Linux ARM tarball to the phone on first boot
+```
+
+## Kernel base
+
+The full base tree is not vendored here because it is large. The base used
+for development is mainline `e767a4ea70a3992c37ed604157d32f0dfbf9b1e3` —
+clone it into `linux/` and check out that commit first for a reproducible
+build (`tools/build.sh` clones fresh stable into `linux/` if missing, which
+may drift from the pinned base). It applies `kernel/patches/*.patch` (the
+small 0001-0005 fixes plus `0100-t2s-intree.patch`, the working-tree delta:
+tracked modifications and the vendor drivers compiled into the build),
+copies `kernel/drivers/*` into the tree, merges `kernel/config/*.fragment`,
+and builds `Image` plus the DTB from `kernel/dts/`.
+
+## Safety (device bring-up)
+
+Only ever write the `boot` partition. Writing S-Boot, PIT, modem, or efs will
+brick the device. Never publish efs, sec_efs, or IMEI data. Access is over USB
+(`usb0` and serial), so keep it unmanaged so a bad rootfs or Wi-Fi change can
+never lock you out.
+
+## Firmware
+
+No blobs are shipped (see `.gitignore`). The build packs the cs40l25a speaker
+firmware from `firmware/cs40l25a/` into the initramfs; copy those files (and
+the ABOX topology `abox_tplg.bin` plus BCM4375 Wi-Fi/BT firmware under
+`firmware/`) from your own stock device. See [`firmware/README.md`](firmware/README.md).
+
+## License
+
+Kernel and driver code here is derived from Linux and is GPL-2.0, see
+[`LICENSE`](LICENSE). Documentation is shared under the same repo license for
+simplicity. Proprietary firmware is not included and is not covered by this
+license.

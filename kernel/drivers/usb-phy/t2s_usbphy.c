@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Exynos2100 (Galaxy S21+ "t2s") USB2 PHY, minimal generic-PHY driver.
+ *
+ * This is the kernel port of phy_full() from init.c v5.0, which itself is a
+ * userspace port of Samsung's phy_exynos_usb_v3p1_enable() (phy_version 0x301,
+ * main 0x300 / minor 1, high-speed only, common_block_disable = 1,
+ * is_not_vbus_pad = 1). Every register value below was proven on hardware by
+ * that userspace sequence (g_serial/ECM enumerate and stay configured).
+ *
+ * PHY control block (0x10c00000):
+ *   +0x04 LINK_CTRL   +0x20 CLKRST   +0x24 PWR
+ *   +0x50 UTMI        +0x54 HSP      +0x5c HSP_TEST
+ * PMU (0x15860000) + 0x72c bit 0 : PHY isolation, set = isolation released.
+ *
+ * Add to drivers/phy/Makefile:   obj-$(CONFIG_GENERIC_PHY) += t2s_usbphy.o
+ * (same trick as t2s_fmp.c in drivers/firmware).
+ */
+#include <linux/bits.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/mfd/syscon.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/phy/phy.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
+
+#define PHY_VER			0x00
+#define PHY_LINKCTRL		0x04
+#define  LINKCTRL_FORCE_QACT	BIT(8)
+#define  LINKCTRL_QCH_WA	(BIT(9) | BIT(10) | BIT(11) | BIT(12))
+#define  LINKCTRL_BVALID_FILT	GENMASK(7, 4)	/* bus filter bypass / force valid */
+#define PHY_CLKRST		0x20
+#define  CLKRST_PHY20_SW_RST	BIT(2)
+#define  CLKRST_PHY30_SW_RST	BIT(3)
+#define  CLKRST_PHY20_RST_SEL	BIT(12)
+#define  CLKRST_PHY30_RST_SEL	BIT(13)
+#define  CLKRST_PHY_POR_HIGH	(CLKRST_PHY30_RST_SEL | CLKRST_PHY20_RST_SEL | \
+				 CLKRST_PHY30_SW_RST | CLKRST_PHY20_SW_RST)
+#define  CLKRST_LINK_SW_RST	BIT(1)
+#define PHY_UTMI		0x50
+#define  UTMI_FORCE_MASK	GENMASK(3, 0)	/* FORCE_SUSPEND/SLEEP, DP/DM pulldown */
+#define  UTMI_FORCE_VBUSVALID	GENMASK(5, 4)	/* FORCE_BVALID | FORCE_VBUSVALID */
+#define PHY_HSP			0x54
+#define  HSP_COMMONONN		BIT(8)
+#define  HSP_EN_UTMISUSPEND	BIT(9)
+#define  HSP_VBUSVLDEXT		GENMASK(13, 12)	/* VBUSVLDEXT | VBUSVLDEXTSEL */
+#define PHY_HSP_TEST		0x5c
+#define  HSP_TEST_SIDDQ		BIT(24)
+
+#define PMU_USB_PHY_ISOL	0x72c
+#define  PMU_ISOL_RELEASE	BIT(0)
+
+struct t2s_usbphy {
+	struct device *dev;
+	void __iomem *base;
+	struct regmap *pmu;
+	struct mutex lock;
+	bool powered;
+};
+
+static inline void rmw(void __iomem *reg, u32 clr, u32 set)
+{
+	writel((readl(reg) & ~clr) | set, reg);
+}
+
+static int t2s_usbphy_init(struct phy *phy)
+{
+	struct t2s_usbphy *p = phy_get_drvdata(phy);
+	int ret;
+
+	/*
+	 * Release the PHY isolation. The bootloader (and our userspace stub, if it
+	 * ran first) may already have done it; regmap_update_bits() is idempotent.
+	 */
+	ret = regmap_update_bits(p->pmu, PMU_USB_PHY_ISOL, PMU_ISOL_RELEASE,
+				 PMU_ISOL_RELEASE);
+	if (ret)
+		return ret;
+	usleep_range(1000, 2000);
+	return 0;
+}
+
+static int t2s_usbphy_power_on(struct phy *phy)
+{
+	struct t2s_usbphy *p = phy_get_drvdata(phy);
+	void __iomem *b = p->base;
+
+	mutex_lock(&p->lock);
+	if (p->powered)
+		goto out;
+
+	/* Q-channel workaround: set WA bits, toggle FORCE_QACT. */
+	rmw(b + PHY_LINKCTRL, LINKCTRL_FORCE_QACT, LINKCTRL_QCH_WA);
+	rmw(b + PHY_LINKCTRL, 0, LINKCTRL_FORCE_QACT);
+
+	/* PHY power-on-reset asserted (minor >= 1). */
+	rmw(b + PHY_CLKRST, 0, CLKRST_PHY_POR_HIGH);
+
+	/* UTMI: clear FORCE_SUSPEND/SLEEP and DP/DM pulldowns. */
+	rmw(b + PHY_UTMI, UTMI_FORCE_MASK, 0);
+	/* HSP: common_block_disable -> EN_UTMISUSPEND | COMMONONN. */
+	rmw(b + PHY_HSP, 0, HSP_EN_UTMISUSPEND | HSP_COMMONONN);
+	usleep_range(1000, 2000);
+
+	/* No VBUS pad: bypass the bus filter and force B/VBUS valid. */
+	rmw(b + PHY_LINKCTRL, 0, LINKCTRL_BVALID_FILT);
+	rmw(b + PHY_UTMI, 0, UTMI_FORCE_VBUSVALID);
+	rmw(b + PHY_HSP, 0, HSP_VBUSVLDEXT);
+
+	/* Analog HS PHY out of SIDDQ (main version 0x300). */
+	rmw(b + PHY_HSP_TEST, HSP_TEST_SIDDQ, 0);
+	usleep_range(1000, 2000);
+
+	/* Release POR: keep the *_RST_SEL bits 12/2 set, drop bits 13/3/1. */
+	rmw(b + PHY_CLKRST, 0, CLKRST_PHY20_RST_SEL | CLKRST_PHY20_SW_RST);
+	rmw(b + PHY_CLKRST, CLKRST_PHY30_RST_SEL | CLKRST_PHY30_SW_RST |
+			    CLKRST_LINK_SW_RST, 0);
+	usleep_range(1000, 2000);
+
+	p->powered = true;
+out:
+	mutex_unlock(&p->lock);
+	return 0;
+}
+
+static int t2s_usbphy_power_off(struct phy *phy)
+{
+	struct t2s_usbphy *p = phy_get_drvdata(phy);
+
+	mutex_lock(&p->lock);
+	if (p->powered) {
+		/* Power the analog PHY down. Isolation is left released on purpose:
+		 * re-isolating mid-session has not been tested on this SoC.
+		 */
+		rmw(p->base + PHY_HSP_TEST, 0, HSP_TEST_SIDDQ);
+		p->powered = false;
+	}
+	mutex_unlock(&p->lock);
+	return 0;
+}
+
+static const struct phy_ops t2s_usbphy_ops = {
+	.init		= t2s_usbphy_init,
+	.power_on	= t2s_usbphy_power_on,
+	.power_off	= t2s_usbphy_power_off,
+	.owner		= THIS_MODULE,
+};
+
+static int t2s_usbphy_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct phy_provider *provider;
+	struct t2s_usbphy *p;
+	struct phy *phy;
+
+	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	p->dev = dev;
+	mutex_init(&p->lock);
+
+	p->base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(p->base))
+		return PTR_ERR(p->base);
+
+	p->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
+						 "samsung,pmu-syscon");
+	if (IS_ERR(p->pmu))
+		return dev_err_probe(dev, PTR_ERR(p->pmu),
+				     "no samsung,pmu-syscon\n");
+
+	phy = devm_phy_create(dev, NULL, &t2s_usbphy_ops);
+	if (IS_ERR(phy))
+		return dev_err_probe(dev, PTR_ERR(phy), "phy create failed\n");
+
+	phy_set_drvdata(phy, p);
+
+	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
+	if (IS_ERR(provider))
+		return PTR_ERR(provider);
+
+	dev_info(dev, "Exynos2100 USB2 PHY, version reg %08x\n",
+		 readl(p->base + PHY_VER));
+	return 0;
+}
+
+static const struct of_device_id t2s_usbphy_of_match[] = {
+	{ .compatible = "samsung,exynos2100-usb2-phy" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, t2s_usbphy_of_match);
+
+static struct platform_driver t2s_usbphy_driver = {
+	.probe	= t2s_usbphy_probe,
+	.driver	= {
+		.name		= "t2s-usb2-phy",
+		.of_match_table	= t2s_usbphy_of_match,
+	},
+};
+builtin_platform_driver(t2s_usbphy_driver);
+
+MODULE_DESCRIPTION("Exynos2100 USB2 PHY (Galaxy S21+ bring-up)");
+MODULE_LICENSE("GPL");

@@ -1,0 +1,10 @@
+# Store LF in the repo for all text files so shell scripts, patches, and
+# device-tree sources stay correct on Linux clones regardless of the OS they
+# were edited on.
+* text=auto eol=lf
+
+# Binary artifacts: no line-ending conversion, no diff noise.
+*.ko binary
+*.img binary
+*.bin binary
+*.dtb binary

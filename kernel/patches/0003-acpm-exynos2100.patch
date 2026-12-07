@@ -1,0 +1,53 @@
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index 942a2e9f0..6194b3b53 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -742,17 +742,19 @@ static int acpm_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, acpm);
+ 
+-	acpm_clk_pdev = platform_device_register_data(dev,
++	if (match_data->acpm_clk_dev_name) {
++		acpm_clk_pdev = platform_device_register_data(dev,
+ 						match_data->acpm_clk_dev_name,
+ 						PLATFORM_DEVID_NONE, NULL, 0);
+-	if (IS_ERR(acpm_clk_pdev))
+-		return dev_err_probe(dev, PTR_ERR(acpm_clk_pdev),
+-				     "Failed to register ACPM clocks device.\n");
++		if (IS_ERR(acpm_clk_pdev))
++			return dev_err_probe(dev, PTR_ERR(acpm_clk_pdev),
++					     "Failed to register ACPM clocks device.\n");
+ 
+-	ret = devm_add_action_or_reset(dev, acpm_clk_pdev_unregister,
+-				       acpm_clk_pdev);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to add devm action.\n");
++		ret = devm_add_action_or_reset(dev, acpm_clk_pdev_unregister,
++					       acpm_clk_pdev);
++		if (ret)
++			return dev_err_probe(dev, ret, "Failed to add devm action.\n");
++	}
+ 
+ 	return devm_of_platform_populate(dev);
+ }
+@@ -881,11 +883,20 @@ static const struct acpm_match_data acpm_gs101 = {
+ 	.acpm_clk_dev_name = "gs101-acpm-clk",
+ };
+ 
++static const struct acpm_match_data acpm_exynos2100 = {
++	.initdata_base = 0x8000,
++	.acpm_clk_dev_name = NULL,
++};
++
+ static const struct of_device_id acpm_match[] = {
+ 	{
+ 		.compatible = "google,gs101-acpm-ipc",
+ 		.data = &acpm_gs101,
+ 	},
++	{
++		.compatible = "samsung,exynos2100-acpm-ipc",
++		.data = &acpm_exynos2100,
++	},
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, acpm_match);

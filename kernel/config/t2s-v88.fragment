@@ -1,0 +1,7 @@
+# v88: hardware keys + panel brightness
+# power key driver (t2s_s2mps23_keys.c) is obj-y like the other t2s_*
+# drivers and needs only INPUT_EVDEV (already on). Volume keys already
+# use KEYBOARD_GPIO_POLLED (already on). The S6E3FAB backlight driver
+# (t2s_s6e3fab_bl.c) needs the backlight class:
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_KEYBOARD_GPIO_POLLED=y

@@ -1,0 +1,70 @@
+# Safety net. This repo must never carry proprietary firmware or personal data.
+# These patterns keep partition dumps, firmware blobs, and stock images out even
+# if one lands in the tree by accident. Do not un-ignore efs/IMEI/firmware.
+
+# Partition images and stock firmware (efs/sec_efs/cpefs = IMEI, keys, calibration)
+*.img
+*.img.md5
+*.img.keep
+*.tar.md5
+*.lz4
+*.bin
+*.blob
+*.hcd
+*.mbn
+*.melf
+*.pit
+super.img
+vbmeta*
+efs*
+sec_efs*
+cpefs*
+radio*
+modem*
+keydata*
+keystorage*
+keyrefuge*
+persistent*
+
+# Firmware NVRAM extracted from a device (per-board, do not publish)
+nvram*.txt
+bcmdhd_*
+*_b1
+
+# Local build outputs and generated files
+/artifacts/
+inner14.sh
+*.v13
+
+# Base trees are not vendored: clone mainline into linux/ (see docs/build-and-flash.md).
+# reference/ holds the stock Samsung kernel tree, stock DT dump and vendor zips (local only).
+/linux/
+/reference/
+
+# Mesa is a full upstream tree; only our G78 patch belongs in this repo.
+/mesa/*
+!/mesa/patch_mesa_g78.py
+!/mesa/README.md
+
+# Build artifacts
+*.o
+*.o.*
+*.mod
+*.mod.c
+*.mod.o
+*.order
+*.symvers
+*.d
+*.dtb
+Image
+Image.good-*
+.tmp_versions/
+built-in.a
+
+# Editor and OS junk
+*.swp
+*~
+.DS_Store
+Thumbs.db
+nul
+__pycache__/

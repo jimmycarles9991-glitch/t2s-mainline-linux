@@ -1,0 +1,16 @@
+--- a/arch/arm64/kernel/smp.c
++++ b/arch/arm64/kernel/smp.c
+@@ -384,7 +384,12 @@
+ 	 */
+ 	ops->cpu_die(cpu);
+ 
+-	BUG();
++	/* v86: stock EL2 PSCI CPU_OFF can return with AFFINITY_INFO already
++	 * reporting the CPU off (verified on this S21). Upstream BUG()s here,
++	 * which turns kexec's machine_shutdown() into an oops/panic on
++	 * swapper/1. Park the CPU instead so the jump can proceed. */
++	pr_warn("CPU%d: PSCI CPU_OFF returned; parking instead of BUG()\n", cpu);
++	cpu_park_loop();
+ }
+ #endif
+ 

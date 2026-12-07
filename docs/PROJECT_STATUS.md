@@ -1,0 +1,593 @@
+# Project Status: Mainline Linux on Samsung Galaxy S21+ (Exynos 2100)
+
+**Device:** Samsung Galaxy S21+ (SM-G996B), Exynos 2100, board `t2s`
+**Current milestone:** v17: ACPM mailbox + PMIC RTC read/write working
+**Last updated:** 2026-10-05
+
+---
+
+## 1. Current Status: What Works
+
+### 1.1 ACPM Mailbox Communication
+- Mailbox driver using the `samsung,exynos850-mbox` compatible, with proper DT nodes, is working.
+- PMIC reads via ACPM channel 2 are confirmed functional.
+  - Tested with `pmicrd.py`: register `0x0d` returns PMICID `0x19`.
+
+### 1.2 RTC Driver (fully functional in v17)
+Custom driver `t2s_acpm_rtc.c` talks to the S2MPS23 PMIC through ACPM.
+
+- **Read:** time is read correctly and matches UTC.
+- **Write:** `set_time`, added in v17, is verified on hardware.
+  - Test 1: set time to `12:00:00`, RTC read back `12:00:00`.
+  - Test 2: restored system time via `hwclock -w -u`, RTC updated to match the system clock (`11:12:15`).
+  - Result: both `hwclock --set` and `hwclock -w` write to the PMIC registers via ACPM.
+
+### 1.3 Device Tree (v17)
+Working DTS includes:
+- SRAM node at `0x2039000`
+- Mailbox node at `0x15900000`
+- ACPM power-management node, compatible `samsung,exynos2100-acpm-ipc`
+- RTC child node
+
+### 1.4 Kernel Configuration
+Fragment enables:
+- `CONFIG_MAILBOX`
+- `CONFIG_EXYNOS_MBOX`
+- `CONFIG_EXYNOS_ACPM_PROTOCOL`
+
+`RTC_SYSTOHC` is intentionally disabled to prevent automatic RTC writes during initial testing.
+
+---
+
+## 2. Key Technical Decisions
+
+| Decision | Detail |
+|---|---|
+| Mailbox compatible | `exynos850-mbox`: matches `INTGR0` at offset `0x8`, shift `16` |
+| ACPM init data | `initdata_base = 0x8000` for Exynos 2100 |
+| Mailbox `pclk` | `clk_osc` used as stand-in for the clock requirement |
+| Clock device registration | NULL-safe; no `gs101-acpm-clk` |
+| Channel range | AP channels only; modem channels 15-19 avoided |
+
+**RTC write sequence:**
+1. Write 7 counters (sec, min, hour, weekday/day, month, year) via `bulk_write`.
+2. Pulse `WUDR` (bit 1 of reg `0x02`) to latch the update.
+
+---
+
+## 3. Tested & Verified
+
+- [x] PMIC register read (`0x0d = 0x19`) via Python script
+- [x] RTC time reading matches system UTC
+- [x] Mailbox doorbell mechanism works without panicking
+- [x] Queue pointers advance correctly (tx/rx 1 -> 2)
+- [x] RTC write path: `hwclock --set` and `hwclock -w` confirmed on hardware
+
+---
+
+## 4. Pending / Untested
+
+- [ ] **Proper power-off sequence.** The current `syscon-poweroff` (PS_HOLD toggle at `0x30c`) causes a **reboot loop** instead of shutting down, even with USB unplugged. The PMIC and APM likely need a specific shutdown sequence before PS_HOLD is dropped (likely involving `acpm_enter_wfi` and PMIC register writes).
+- [ ] Full regulator/MFD driver for S2MPS23
+- [ ] Battery monitoring/charging driver
+
+---
+
+## 5. Next Steps (Priority Order)
+
+1. **Implement proper power-off.** Investigate the downstream Samsung `exynos-reboot.c` / `pmic-off` sequence. Likely requires:
+   - Writing specific values to PMIC registers (`OFF_CTRL1`-`OFF_CTRL4`).
+   - Calling `acpm_enter_wfi` to halt the APM.
+   - Then dropping PS_HOLD.
+2. **Regulator/MFD driver** for S2MPS23, only after basic power management (shutdown) is stable.
+3. Battery monitoring/charging driver.
+
+---
+
+## 6. Files Created / Modified
+
+| File | Purpose |
+|---|---|
+| `t2s_acpm_rtc.c` | RTC driver (v17, verified `set_time`) |
+| `exynos2100-t2s-firstlight-v17.dts` | Working device tree |
+| `t2s-v17.fragment` | Kernel config fragment |
+| `step17.sh` | Build script |
+| `pmicrd.py` | PMIC register read test tool |
+
+---
+
+## 6l. Addendum 2026-12-06: 48 Hz abandoned, REVERT TO v97 (known-good)
+
+v98 on hardware: picking 48 Hz faded the panel white->green->black; only a
+reboot recovered it. After reboot, 120 Hz then glitched and the screen went
+off — suspect the extra AOR/VFP_FQ writes v98 added to *every* switch
+(v97's minimal F0/0x60/F7 sequence is the proven one). v99 (48 dropped,
+step58) build was aborted mid-way and never produced/flashed.
+**Revert: flash `boot-mainline97hzfix.img`** (sha256 `a3a959d3…31b18`,
+verified intact on disk) = 120 Hz confirmed working (TE 120.5 Hz, testufo
+>115 Hz), v95 brightness LUT, keys, suspend. 48 Hz stays parked until DECON
+timing per-rate is understood. monitors.xml was deleted once during rescue;
+mutter rewrites it on switch, harmless on v97.
+
+**Superseded by v100** (below): same tree with 48 advertisement dropped,
+60↔120 refresh back to the exact v97 minimal sequence, plus cpufreq.
+v97 image remains the known-good fallback.
+
+## 6t. Addendum 2026-12-07: audio status — everything fixed except DSP graph-start fault
+
+State after v105/v106 (all verified on device): tplg loads at boot from the
+real rootfs (initramfs-stage -2 filp_open failures are benign), enum texts
+valid (0 None-route failures), all 45+1 stock ABOX DAI nodes present,
+Calliope SRAM+DRAM firmware loaded byte-identical (DRAM verified via
+/dev/mem), all ext-bin params loaded and identical to stock, IPC areas and
+VSS magic match stock. **Remaining blocker:** DSP executes an illegal
+instruction at DRAM VA 0x8005e3cc (firmware padding `FF FF FF FF` there)
+~30 ms after "Calliope is ready to sing", identically in every graph
+state (even empty graph historically) — i.e. a bad function/entry pointer
+in AP-delivered config, not graph completeness. Next step when resumed:
+diff-review `abox.c` boot_done/config-send path vs vendor
+(`kernel/sound/soc/samsung/abox/abox.c`, 233 diff lines, mostly porting)
+for a t2s patch corrupting config structs. Playback opens fail EINVAL
+because DSP component startup faults. **Bypass available today:** BT
+controller works (hci0, BCM4375 patched); PipeWire A2DP to a BT
+headset/speaker avoids ABOX entirely (untested — needs pairing).
+Mic (onboard) is DSP-dependent like playback.
+**v112 result:** hypervisor rejects ALL AUD SET_S2MPU opens with 0x702
+(PCIE works). Vendor flow restores per-PD S2MPU state on power-up
+(SMC PREPARE_PD_ONOFF → pd id → HVC BACKUP_RESTORE_S2MPU) — v113 adds
+exactly that for AUD (need_smc addr 0x18d10204 from stock pd-aud node,
+same pattern as our working G3D restore) in exynos-s2mpu.c before the
+region opens. Built `boot-mainline113audrestore.img` (step72.sh; sha256
+`853d3047…7429`).
+**v111-v114 S2MPU results:** hypervisor rejects every AUD SET_S2MPU open
+with 0x702 (PCIE opens fine); AUD SMC save/wakeup both return pd id 0
+(AUD domain is not EL3-PD-managed like G3D; HVC restore pd=0 is a no-op).
+DSP fault unchanged. Ghidra Xtensa LE/BE also decodes **zero**
+instructions from both dram and sram images — CA32 is a proprietary ISA
+with no public decoder; RE of the DSP dispatch is not feasible with
+available tooling. Onboard speaker/mic parked here; BT audio-out works.
+**v113 result:** AUD SMC wakeup returned a1=0 (domain already up from LK,
+nothing to restore), HVC restore pd=0 was a no-op; all AUD SET_S2MPU opens
+still 0x702, DSP still faults. v114 does the full vendor cycle (SMC
+GET_IN_PD_DOWN + HVC BACKUP, then WAKEUP + HVC RESTORE) for AUD.
+Built `boot-mainline114audcycle.img` (step73.sh; sha256 `f3909c04…b12ec5`).
+**v111 S2MPU AUD windows (theory: stage2 denial):** DSP faults at first
+DRAM (stage2) fetch after Go-processing, graph-independent — consistent
+with EL2 S2MPU denying AUD subsystem access to its DRAM/SFR windows
+(our minimal exynos-s2mpu.c only ever opened PCIE_GEN2; stock installs
+AUD permissions from the s2mpu_table blob via vendor driver). v111 adds
+t2s,aud-regions (SFRs, SRAM, timer, mailbox_apm, sysmmu_aud, rmem, slog)
+opened RW for subsystem AUD idx4 via HVC SET_S2MPU in 32K chunks.
+Built `boot-mainline111aud.img` (step70.sh; sha256 `786b3594…1ce`).
+**v118 result:** no hard freeze (transient hang was diagnostic I/O);
+DSP alive past Go (NOP-skip) but C2C-deadlocked exactly like v116 —
+GIC SMC init doesn't unblock C2C on 2100. v119 = diagnostic: undef
+handler entry (SRAM 0xbe30) patched to capture LR/SPSR/CPSR into
+r0/r1/r2 + spin, resolver restored. Built
+`boot-mainline119probe.img` (step78.sh; sha256 `c21673ad…17632`).
+**v118 FREEZES the SoC** (during playback/log-read diagnostics) — combo
+abandoned. Resting images: v109 (stable, DSP faults at Go but system fine)
+or v116 (DSP alive past Go via NOP-skip, C2C-deadlocked, silent).
+**v118 = GIC SMC init + resolver NOP-skip combined:** v116 (NOP only)
+leaves core0 blocked (core1 C2C queue overflow, no log progress in 2 min);
+v117 (GIC only) faults on FPU-init CPACR trap. Built
+`boot-mainline118gicnop.img` (step77.sh; sha256 `0da44d9f…4bafa`).
+**v117 result:** GIC SMC init verified (gicd/gicc ctrl readback = 0x3,
+primask 0xf8) but DSP still faults 0x8005e3cc with resolver restored —
+CPACR write still traps on 2100 despite secure GIC init. Next: v116
+NOP-emulation + long wait (is DSP just slow under trap-skip, eventually
+responsive?) and/or HVBAR hunt for a working hyp-untrap.
+**v116 result: DSP SURVIVES Go-processing** (no undefined exception) with
+resolver NOP-skip, but IPC starves (trap-emulation of every VFP insn) and
+playback still EINVAL. DSP log confirms fault was in FPU-init-on-undef:
+resolver at SRAM 0x5c0 writes CPACR (trap loop). v117 adds the z3s secure
+ABOX-GIC SMC init (exynos-s2mpu.c: SMC_CMD_REG=-101 SFR writes PRIMASK/
+GICD_CTRL/GICC_CTRL before DSP release) and removes the NOP patch so the
+real FPU-init path runs in secure state. Built
+`boot-mainline117gic.img` (step76.sh; sha256 `36f019cc…a87b`).
+**v116 undef-resolver skip:** Ghidra ARM disasm (CA32=Cortex-A32, works!)
+shows DSP undef handler (SRAM 0xbe30) → resolver 0x5c0 which enables FPU
+via CPACR write (0x614) — that write itself traps (EL2), looping to the
+padding jump. v115's hyp-untrap stub never fired (markers intact, HVBAR
+!= 0 on 2100 or trap is TIDCP-class, not TVM/SCTLR). v116 patches resolver
+entry to `mov r0,r1; bx lr` (skip trapped insns; FPU ops NOP'd) as a
+decisive experiment. Built `boot-mainline116undefskip.img` (step75.sh;
+sha256 `e0dc6cbb…cc7d`).
+**v115 hyp-untrap (from z3s-mainline-linux):** their S20 Ultra port
+(Bentlybro/z3s-mainline-linux, same Calliope+CS35L41) boots the DSP by
+(1) SysMMU bypass via fw page-table injection (990-specific; 2100 SMMU
+works via driver mappings), (2) secure ABOX-GIC init via EL3 SMC,
+(3) AUD TZPC restore SMC, and crucially (4) **hyp_untrap**: patch SRAM
+vector 0x14 to a stub clearing HCR.TVM + ERET, because EL1 SCTLR writes
+trap to EL2 (HCR.TVM set by LK/hypervisor) and the fw Hyp handler is a
+fatal spin. Our 2100 fw: vector 0x14 -> literal 0xbcfc = `b .` spin —
+same pattern. Ghidra ARM:LE:32:v7 decodes the fw (CA32 = Cortex-A32;
+850 functions in dram.bin). v115 installs the untrap stub at SRAM
+0x10000 (free cave) in abox_core_download_firmware, markers at
+0x10104/0x10108. Built `boot-mainline115hyp.img` (step74.sh; sha256
+`af482279…f2b621`).
+**Disassembly attempt (2026-12-07, concluded):** Ghidra 11.4.2 + JDK21
+downloaded to /tmp/opencode/ghidra-work and run headless — Xtensa LE/BE
+both decode **zero** instructions from calliope_dram.bin (CA32 is Samsung's
+proprietary DSP ISA; no public decoder exists in Ghidra/Capstone).
+Capstone 6.0.0a11 Xtensa likewise fails. Further RE would require writing
+a SLEIGH spec from scratch (no ISA docs) — not feasible here. Onboard
+speaker/mic remain blocked on the deterministic DSP dispatch fault;
+BT audio-out confirmed working by user. Revisit only with a CA32 decoder
+or stock-boot DSP log comparison.
+**Disassembly attempt (2026-12-07):** capstone 6.0.0a11 Xtensa installed
+(pip --user) but cannot decode this custom CA32 variant beyond trivial
+ranges; no Ghidra app on host (only ~/.ghidra config remains, JDK17 only).
+Fault VA 0x8005e3cc sits in a 48-byte BSS island (0x5e3c0: words
+0,0,-1,-1,0,-1,-1,0,0,0,0,2 — likely thread/queue control blocks with
+-1 sentinels) surrounded by zeros; no LE32 xrefs to it or to the
+"VSS_init_proc_task created"/"Main init completed" strings anywhere in
+the four fw images (PIC-relative literals). DRAM image verified intact
+at sampled offsets incl. 0x5e000 region (zeros).
+**Update 2026-12-07 (DSP log pulled, /sys/kernel/debug/abox/log-00):**
+Core0: clean init → "Main init completed! Go processing!" → VSS tasks →
+`ipc_send_debug_info(1, 0x4389e4fe, 0x80033b84)` → immediate
+`ipc_send_debug_info(5, 0xffffffff, 0x8005e3cc)` (illegal instruction in
+fw padding at DRAM+0x5e3cc; image verified intact at multiple offsets).
+Core1 then C2C-overflows (consequence). No prior DSP errors in log.
+Audio experiment builds: v107/v108 hang at boot (valid compr pool),
+v109 boots (pcmc clocks only, pool skipped), v110 hangs (static pool) —
+any valid compr pool hangs this kernel at boot, compr probe code looks
+innocent; compr experiment abandoned (not needed for basic playback).
+**Update 2026-12-07 (host-side audit, all matching stock):** ext-bin
+offsets (incl. the three garbled in live.dts dump), IPC areas, VSS magic,
+S2MPU subsystem order (AUD=4, stage2 grant returns 0), sysmmu_aud,
+abox_gic, core0/core1 fw nodes, IPC headers (identical files). DSP DRAM
+fw verified loaded (head bytes match). Fault fields: exception type 5,
+param2=0xffffffff, param3=0x8005e3cc (DRAM VA; fw bytes there are FF
+padding — bad jump target from AP-delivered config, or DSP fw thread
+init). Next diagnostic: pull DSP slog/dump buffer strings on-device
+(abok_slog @0x89a800000 / abox_dump card2 PCM) on a v109 boot, then fix
+offline. BT audio-out user-confirmed working meanwhile.
+**v109 boots** (pcmc clocks innocent; DSP still faults there). Dynamic
+pool allocation was the v107/v108 hang. v110 (`boot-mainline110compr2.img`,
+step69.sh, sha256 `431ef088…0b20`): static compr pool at 0xd0000000
+(verified-free low-bank RAM) instead of dynamic alloc-ranges.
+**v110 also hangs** (static pool): any *valid* compr pool hangs boot;
+compr probe code itself is innocent-looking (rmem_vmap+iommu_map).
+Compr experiment abandoned — stay on v109 (boots, pcmc clocks in,
+compr pool invalid/skipped, DSP still faults 0x8005e3cc). Next diagnostic:
+strings from the DSP slog buffer (abox_slog @0x89a800000 via /dev/mem).
+**v107 AND v108 both hang at boot** (logo, unreachable) while v106 boots:
+common deltas are valid pool allocation + pcmc clocks. v109 A/B
+(`boot-mainline109pcmcA.img`, step68.sh, sha256 `b5fc9df6…b6`) = v106 DTS
++ pcmc clocks only, pool left skipped-state. If v109 boots, the pool
+allocation hangs (use static-reg pool instead); if it hangs, pcmc clocks
+are the culprit. **v107 hung at boot** (stuck on LK test-framebuffer logo, unreachable):
+the compr pool's `alloc-ranges` kept stock's 3-cell form, but our
+reserved-memory node has #address/#size-cells=2, so it misparsed into a
+bogus allocation. v108 fixes alloc-ranges to 4 cells
+(`<0x0 0xc0000000 0x0 0x20000000>`); built
+`boot-mainline108pcmc2.img` (step67.sh; sha256 `29e94fea…a69ad31`, DTB
+`df9be20f…804`). Recovery from v107: hold power, flash v106.
+**v107 experiment:** added cp_pcmc/aud_pcmc fixed-clock stand-ins (49.152 MHz)
+to the abox node (driver previously logged "pcmc clocks absent, pcmc
+disabled") + compr pool 2-cell size fix. Built
+`boot-mainline107pcmc.img` (step66.sh; sha256 `cd447e49…dde0`, Image
+`8befc9bb…209fc`, DTB `bfc717e1…137f`). Awaiting on-device test: look for
+"pcmc initialized" and absence of the 0x8005e3cc fault.
+**Update: BT audio-out user-confirmed working (done before, via PipeWire
+A2DP bypassing ABOX). Remaining audio work = onboard speaker + mic only,
+gated on the abox.c config-send diff review above.**
+
+## 6s. Addendum 2026-12-07: v106 adds compressed RDMA1 + pool
+
+v105 fixed all mux None-routes (0 failures) but DSP still faults
+0x8005e3cc at graph start and RDMA0 opens EINVAL. Remaining stock-graph
+gap was RDMA1 compr (skipped in v104): added node + `abox-rdma-compr`
+reserved pool (size 0x50000, alloc-ranges c0000000/20000000) in v106 DTS.
+Calliope fw itself loads from `/mnt/android-data/vendor-files/firmware/`
+(not /usr/lib/firmware) — present and running. VSS magic matches stock.
+Built `boot-mainline106compr.img` (step65.sh; sha256 `a5941c34…4425`, Image
+`77dcffef…ff9b`, DTB `0aa4b08f…20e8`).
+
+## 6r. Addendum 2026-12-07: v105 enum texts kstrdup (root cause of DSP fault)
+
+v104 still faulted DSP 0x8005e3cc at graph start. Root cause found in
+`abox_tplg_control_copy_enum_texts()`: it stored `dtexts[i] = string[i].string`
+— pointers into the tplg firmware blob, freed by soc-topology after load.
+Every mux enum therefore dangled (garbage texts, all "None" routes failing,
+DSP graph walking unconnected muxes -> undefined exception). The function's
+own error path `kfree()`s each entry, proving heap copies were intended.
+Fix: `kstrdup()` each string. This should make mux default routes connect
+and the DSP graph walk cleanly. The v102 dapm guard + v103 tolerance stay
+as harmless backstops. Built `boot-mainline105enums.img` (step64.sh;
+sha256 `9ce2ad94…8942`, Image `784a7f8b…4b0`, same DTB as v104).
+
+## 6q. Addendum 2026-12-07: v104 all stock ABOX DAI nodes (DSP graph)
+
+On v103 the tplg load now survives (tolerated None-routes), but playback
+still fails: DSP faults `0x8005e3cc at "Go processing"` ~4 s after boot
+tplg completes, then mailbox timeouts wedge opens (EINVAL). Root gap: our
+DTS instantiated only RDMA0/WDMA0/UAIF2 of stock's ~50 ABOX children.
+v104 DTS (from v96) adds 45 stock nodes verbatim (RDMA2–11 normal,
+WDMA1–7, UAIF0/1/3–6, DDMA0–5, DUAL0–7, UDMA rd/wr/debug/dual, DSIF);
+compr RDMA1 skipped (needs memory-region pool). UAIF/DSIF clocks point
+at the UAIF2 stand-ins; phandle/pinctrl/memory-region props stripped.
+Boot-time tplg also confirmed to load from the real rootfs (the -2
+filp_open failures are initramfs-stage only; deferred retry succeeds).
+Built `boot-mainline104dsp.img` (step63.sh; sha256 `11606b88…08b6`, Image
+`1a9c9605…77d2`, DTB `47341b30…6891`).
+
+## 6p. Addendum 2026-12-07: v103 tolerate bad MUX None-route in tplg widget_ready
+
+On v102 the guard held (no panic) but the load aborted: RDMA0_A's garbage
+enum texts make `dapm_connect_mux` return -EINVAL, and
+`abox_tplg_widget_ready()` propagates `snd_soc_dapm_add_routes()`'s result
+for the synthetic MUX "None" route, failing widget creation and the whole
+load (-22). Fix: widget_ready logs and tolerates that one route failure.
+Built `boot-mainline103tplg2.img` (step62.sh; sha256 `51dbddd4…5bb`, Image
+`5df02360…1374f`).
+
+## 6o. Addendum 2026-12-07: v102 tplg panic guard (dapm_connect_mux)
+
+Live `tplg_load` trigger on v101 panicked (user froze, recovered by reboot).
+Pstore (`console-ramoops-0`) shows the exact fault: `__pi_strcmp` in
+`dapm_connect_mux` (via `match_string`) on a garbage enum-text pointer
+(rax pattern contained "None\0Wav..." fragments) during
+`abox_tplg_widget_ready -> snd_soc_dapm_add_routes`, right after the
+TONEGEN_1KHZ control. One vendor mux widget's enum texts are misparsed by
+soc-topology. Also discovered: boot-time tplg probe fails with
+`T2S firmware initns filp_open failed: /usr/lib/firmware/abox_tplg.bin: -2`
+only because it runs from initramfs stage — the file exists in the real
+rootfs, hence the deferred sysfs trigger is the intended load path.
+Fix in v102: `dapm_connect_mux()` copies each enum text with
+`strncpy_from_kernel_nofault()` (≤256 items, 64-byte buf) and returns
+-EINVAL on bad pointers so the route is skipped instead of panicking.
+Built `boot-mainline102tplg.img` (step61.sh; sha256 `b3a3d3cb…faabf`, Image
+`1929208d…5109`, same DTB). Test: flash, `echo 1 > .../tplg_load`, watch
+dmesg for further tplg landmines, then playback/mic tests.
+
+## 6n. Addendum 2026-12-07: v101 SAFE = v97-equivalent (cpufreq removed) — ✅ USER-CONFIRMED BOOTS FINE
+
+**User report 2026-12-07: "booted fine back to how it was v97".** Safe state
+restored; this is the current daily image.
+
+v100 hung at boot; user reverted to v97 (boots fine). v101 is the safe
+rebuild: cpufreq driver/DT node/config fully removed (verified: no
+`t2s-acpm-cpufreq` strings in Image, `CONFIG_CPU_FREQ` unset), scanout
+keeps v99 source state (48 Hz not advertised; 60↔120 minimal v97
+sequence), DTS = v96 (DTB hash identical to v97's `ea16acd0…325`).
+Built `boot-mainline101safe.img` (step60.sh; sha256 `3aace019…cb5`, Image
+`6e090e23…aa8c`). Functionally = v97 known-good (120 Hz toggle, brightness
+LUT, keys, suspend). cpufreq stays parked until the v100 hang is
+diagnosed from pstore (user declined the pstore check for now).
+
+## 6m. Addendum 2026-12-06: v100 cpufreq (build only, NOT booted)
+
+No cpufreq existed before (CPUs at static boot OPPs; only the debugfs
+t2s-gov thermal toy). New `t2s_acpm_cpufreq.c` (obj-y, child of acpm_ipc):
+3 policies via ACPM DVFS ch5 (A55 id2 cpus0-3, A78 id3 cpus4-6, X1 id4 cpu7),
+vendor freq tables from live DT exynos-acme domains baked in
+(A55 177k–2.392G ×22, A78/X1 177k–2.99G ×28), schedutil default
+(`t2s-v100.fragment`). Written against this tree's 7.3-rc cpufreq API
+(`.get(cpu)`, `cpufreq_policy_data` verify, void generic_init — note
+generic_init setall()s the policy mask, driver restores the cluster mask
+after). t2s-gov debugfs left off (would fight cpufreq for set_rate).
+Built `boot-mainline100cpufreq.img` (step59.sh; sha256 `a22fd67e…968c`,
+Image `aa900aa0…8840`, DTB `ef5f9119…f596`). Test after flash:
+`/sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq` should move
+with load; `scaling_driver` = t2s-acpm-cpufreq.
+
+**v100 HANGS ON BOOT (user report 2026-12-06):** stuck at ~6 s "loading",
+then unreachable (no route to host; USB gadget enumerated but no network).
+Cause not yet isolated — suspects: cpufreq registration/governor start
+deadlocking on ACPM DVFS, or a userspace unit blocked (brcmfmac pcie -2
+seen on console). Recovery: hold power to reboot, flash v97
+(`boot-mainline97hzfix.img`, known-good). After v97 boots, read
+`/sys/fs/pstore/console-ramoops-0` — the v100 tail may survive there and
+show the hang point. cpufreq retry needs deferred registration +
+breadcrumb logging; do not reflash v100 until diagnosed.
+
+## 6k. Addendum 2026-12-06: v98 adds 48 Hz mode (build only, NOT booted)
+
+Vendor unbound2 fps tables (HS mode): 48HS differs from 60HS in exactly two
+registers — AOR (`F2 00`: 0x03 vs 0x00) and VFP_FQ_LOW (`F2 0B`: {0E,50} vs
+{09,90}); fps reg 0x60, VFP_FQ_HIGH (`F2 06`={00,10}), TE frame sel (0xB9=09),
+SRC_AMP (F6=81) and OSC/AID/LTPS are HS-mode constants LK already set.
+Scanout driver: third advertised mode (60-mode clock ×4/5+100 so computed
+vrefresh rounds to 48), bucketing now 120/60/48, refresh work sends
+F0 unlock, 0x60, AOR, VFP_LOW, VFP_HIGH, F7 0F, F0 lock (generic ≤4-byte
+DSIM long-write helper). Gamma per-fps rows still not replayed (60/120
+worked without). Suspend/wake via power key also user-confirmed working.
+Built `boot-mainline98hz48.img` (step57.sh; sha256 `c460365a…ab`, Image
+`e1e5814a…f9ed`, same DTB as v96/v97).
+
+## 6j. Addendum 2026-12-06: v97 DSIM region sharing (v96 refresh silently off) — ✅ 120 Hz CONFIRMED WORKING
+
+**User report + verified on device:** testufo peaks >115 Hz; dmesg
+`panel refresh -> 120 Hz (want 120) ret 0`; TE counter measured **120.5 Hz**
+(DECON HW_TE_CNT +241/2 s) with KMS mode `1080x2400: 120`. GNOME Settings
+refresh toggle (60/120) works end-to-end: mutter modeset → scanout driver
+queues refresh work → vendor DCS sequence (F0 unlock, 0x60, F7, F0 lock) →
+panel TE rate follows. Wallpaper glitch from v96 is gone (it was mutter
+modesetting against a secretly-60 Hz panel).
+
+On v96: GNOME commits the 120 mode (clock 446166 in dri state) but panel TE
+stays 60 Hz and testufo reads 60. dmesg root cause:
+`exynos2100-scanout: error -16: can't request region [mem 0x19ec0000-...]`
+— the backlight driver had already claimed the DSIM region via its DT node,
+so scanout's `devm_ioremap_resource` failed and `x->dsim == NULL` disabled
+refresh switching silently. Fix: both drivers plain-`ioremap()` the shared
+DSIM window (backlight also gains a devm unregister action; scanout iounmaps
+in remove after cancelling refresh work). Wallpaper glitch at "120" on v96
+was mutter modesetting against a still-60 Hz panel; retest on v97.
+Built `boot-mainline97hzfix.img` (step56.sh; sha256 `a3a959d3…31b18`, Image
+`666f45bc…c52044`).
+
+## 6i. Addendum 2026-12-06: v96 60/120 Hz toggle (build only, NOT booted)
+
+Panel currently runs 60 Hz (DECON HW_TE_CNT +120/2 s measured on hardware).
+`exynos2100_scanout.c`: connector now advertises 1080x2400@60 (preferred) +
+1080x2400@120 (same timings, 2x clock; this kernel's drm_display_mode has no
+vrefresh field, `drm_mode_vrefresh()` computes it) so GNOME Settings →
+Displays → Refresh Rate offers both. On modeset, pipe `enable()`/`update()`
+queue a work item sending the vendor `s6e3fab_set_vrefresh` DCS sequence
+(long F0 5A5A, short-param 0x60 = 0x20 for 120 / 0x00 for 60, short F7 0F,
+long F0 A5A5) via a new DSIM reg (index 2) on the scanout DT node (v96 DTS).
+GNOME uses card2/scanout (verified via gnome-shell fds), so modes show up.
+Unverified risks: frame transfer fitting in the 120 Hz TE window at LK's
+DSIM link rate; DSIM command race with the backlight driver (rare).
+Built `boot-mainline96hz.img` (step55.sh; sha256 `393978b5…c2c`, Image
+`4f1990d7…9f6`, DTB `ea16acd0…325`).
+
+## 6h. Addendum 2026-12-06: v95 DBV is 11-bit; vendor DBV LUT — ✅ USER-CONFIRMED WORKING
+
+**User report (2026-12-06, on v95): "YES FUCKING FINALLY OK SLIDER PERFFFFF".**
+Slider now behaves: monotonic dark→bright, floor dim-but-readable, max bright.
+This closes the brightness saga (v88 no backlight → v90 LE 1-byte low-end →
+v91 nits LUT → v92 raw knob → v93 linear+floor → v94 BE → v95 11-bit LUT).
+
+**THE FIX (for the next agent):** panel brightness on this phone =
+`WRDISBV (0x51)` as a DCS long write `[0x51, DBV[15:8], DBV[7:0]]`
+**big-endian, 11-bit DBV** (panel masks everything above `0x7ff`).
+Slider 0..255 maps through the vendor DBV table
+(`kernel/.../panel/s6e3fab/s6e3fab_unbound2_a3_s0_panel.h`:
+`unbound2_a3_s0_brt_table` rows 0..255, DBV 0x008..0x7ff), baked as
+`t2s_dbv_lut[256]` in `t2s_s6e3fab_bl.c`. Gotchas that wasted hours:
+(1) a 1-byte write leaves the other byte at LK's init value;
+(2) little-endian packing byte-swaps every value → non-monotonic slider;
+(3) any linear map to 0x7fff wraps at 0x800 → `0x2000` reads as fully off;
+(4) the vendor `lum_tbl` is *nits*, not DBV — do not use it as a DBV LUT;
+(5) vendor comment claiming WRDISBV is LE is wrong for this DDIC.
+Gamma stays at LK's set (stock switches gamma per row; DBV curve alone
+was enough for a good slider). `raw_dbv` debugfs knob kept for calibration.
+
+Raw sweep in true DBV (BE): 0x008..0x7ff monotonically brighter every step
+(user-confirmed), then **0x2000 = off**, 0x7fff = bright, slider128
+(0x40bf) = dimmer. Fits one model: the DDIC masks DBV to 11 bits
+(`effective = dbv & 0x7ff`) - which also retro-explains every earlier
+confusing sweep. Vendor's table tops out at 0x7ff for this reason.
+`t2s_s6e3fab_bl.c` now uses the vendor DBV table directly
+(`unbound2_a3_s0_brt_table` rows 0..255, 0x008..0x7ff, monotonic) as the
+slider LUT. Row 0 (0x08) is dim but visible (not fully off), satisfying
+the never-black requirement. Linear-to-0x7fff mapping dropped.
+Built `boot-mainline95lut.img` (step54.sh; sha256 `c430c087…b18f`, Image
+`4c740ddd…b3bd`).
+
+## 6g. Addendum 2026-12-06: v94 WRDISBV is big-endian (root cause found)
+
+ABAB raw test (values back-to-back, order-independent): perceived order
+0x0100 < 0x0ff0 < 0x03fc. Probe 0x0080 = fully black, 0x01ff = bright.
+Only consistent format: **WRDISBV parameters are big-endian** - 1st = DBV[15:8]
+(15-bit, masked), 2nd = DBV[7:0]. v90–v93 sent [0x51, lo, hi], so the panel
+byte-swapped every value: that is the non-monotonic slider. LK init
+[0x51,0xff,0x7f] is max under either order, hiding it; the vendor comment
+claiming LE is wrong for this DDIC. Fix: send [0x51, hi, lo] (both the
+slider path and raw_dbv). Linear+floor mapping unchanged.
+Built `boot-mainline94be.img` (step53.sh; sha256 `28c7de98…0b92`, Image
+`c7b136ef…7925`).
+
+## 6f. Addendum 2026-12-06: v93 slider = linear + floor
+
+Raw sweep (0x7fff bright, 0x4000 dim, 0x1000 dimmer, 0x400 dark) shows the
+panel responds smoothly across the range; earlier slider observations were
+inconsistent and the OneUI nits LUT did not reflect this DDIC. User asked to
+just fix it. `t2s_s6e3fab_bl.c`: LUT dropped,
+`dbv = 0x100 + (0x7fff - 0x100) * br / 255` - same linear feel as v90 (user
+validated) with slider 0 = 0x100 (dim but readable, never black) and 255 =
+0x7fff. `raw_dbv` debugfs knob kept. Verified nothing overwrites sysfs
+writes (gsd-power absent, brightness stayed at the written value).
+Built `boot-mainline93slider.img` (step52.sh; sha256 `f4953f11…a3c3`, Image
+`7c76cab3…817e`, same DTB).
+
+## 6e. Addendum 2026-12-06: v92 raw DBV calibration
+
+User report on v91: at 0% (slider 2 = DBV 0xc5 by the LUT) the panel still
+looks bright - the DDIC's real response at low DBV does not follow the
+luminance table (possible clamp). No way to measure the screen from the host:
+the sensorhub ALS is present in DT but has no IIO channels
+(`waiting_for_supplier`). `t2s_s6e3fab_bl.c` gains
+`/sys/kernel/debug/t2s-bl/raw_dbv` (rw, 0..0x7fff) which writes WRDISBV
+directly (bypassing the LUT) and logs each value; `last_br` is invalidated so
+the slider re-sends afterwards. Built `boot-mainline92cal.img` (step51.sh;
+sha256 `ac879910…0308`, Image `8b06cca6…c5f9`). Calibrate by sweeping raw
+values while watching the screen, then bake the final curve into the LUT.
+
+## 6d. Addendum 2026-12-06: v91 OneUI slider curve
+
+User confirmed v90 fixed the low end, then asked for OneUI's slider 1:1 with a
+visible floor (screen must never go fully off). `t2s_s6e3fab_bl.c` now maps
+0..255 through a 256-entry LUT generated from the panel's own luminance table
+(vendor `unbound2_a3_s0_lum_tbl`, normal range 2..500 nits):
+`dbv = round(0x7fff * lum[i] / 500)`. Slider 0 = 0x0083 (2-nit floor),
+128 = 0x2d0e, 255 = 0x7fff. OneUI's gamma engine is still not ported - this
+matches its slider curve, not its per-level gamma.
+Built `boot-mainline91oneui.img` (step50.sh; sha256 `c8ff8dd8…e485`, Image
+`7406da44…79b6`, same DTB as v89/v90).
+
+## 6c. Addendum 2026-12-06: v90 backlight low end + power key = suspend
+
+- On the phone (v89 flashed, verified over ssh): `nproc` 8, `/dev/dri/card0..2`
+  + `renderD128`, GDM can start. Power key reaches logind.
+- Power key now SUSPENDS: `/etc/systemd/logind.conf.d/10-powerkey.conf`
+  `[Login] HandlePowerKey=suspend`, logind restarted. Userspace-only change,
+  no rebuild. `mem_sleep` default is `deep` (PSCI SYSTEM_SUSPEND). Wake path
+  untested; if it does not wake, hold power ~10 s to force reboot.
+- Brightness: OneUI's low end comes from a per-brightness gamma/dimming engine
+  (vendor `panel/s6e3fab` + `dimming.c`), too large to port. But WRDISBV (0x51)
+  is 15-bit and LK leaves it at 0x7fff; the old driver wrote only the low byte,
+  so the panel sat at 0x7fXX and barely dimmed. `t2s_s6e3fab_bl.c` now sends a
+  DCS long write `[0x51, lo, hi]` with `dbv = br * 0x80` (1 -> 0x0080 ~ OneUI
+  floor region, 255 -> 0x7f80). Never brighter than before under either
+  register interpretation.
+- Built `boot-mainline90dim.img` (step49.sh; sha256 `147c2ba5…3d94`, Image
+  `c610d52a…165e`, same DTB `225ad714…9960` as v89).
+
+## 6b. Addendum 2026-12-06: v89 = v88 + DRM/GPU + 8 CPUs (build only, NOT booted)
+
+User report: v88 booted, power button works (one press = poweroff, i.e. logind is
+running), but no graphical login and `nproc` = 1. Verified over ssh
+(root@192.168.1.66): `/proc/cmdline` has `maxcpus=1`, no `/dev/dri`, no
+`/sys/class/drm`, gdm.service active but logs "does not have a primary GPU".
+Cause: v88 inherits v84's no-DRM fragment and v87's `maxcpus=1`.
+
+Built `boot-mainline89drm.img` (step48.sh; sha256 `dbc12c75…3728`, Image
+`bd8fde40…a507`, DTB `225ad714…9960`) from
+`exynos2100-t2s-firstlight-v89.dts`:
+- `maxcpus=1` removed (park patch 0005 stays as the CPU_OFF safety net).
+- `t2s-v84-nodrm.fragment` no longer merged: DRM, Panfrost and the exynos2100
+  scanout driver are back (checks: DRM/PANFROST/SCANOUT =y, scanout string in
+  Image). GDM/Wayland sessions (`gnome-mali`, `plasma-mali`) get `/dev/dri`.
+- v88 keys + DSIM-DCS backlight unchanged; the scanout driver never touches DSIM.
+- `boot-mainline88bl.img` remains the no-DRM / kexec-safe fallback.
+
+## 7. Addendum 2026-12-06: v88 keys + brightness (build only, NOT yet booted)
+
+Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
+`0dfa3167…48876`, Image `79c4783c…3056`) from `exynos2100-t2s-firstlight-v88.dts`
+= v87 + the following. NOT flashed or booted by the agent; needs on-device test.
+
+- **Power key (new):** `t2s_s2mps23_keys.c` (`t2s,s2mps23-keys`, child of
+  acpm_ipc). The button is S2MPS23 PWRON behind ACPM (ch2, type 1, STATUS1
+  0x0e bit0) — same read as the working XNU port
+  (`s21xnu-linux-mesa/xnu/patches/0125-s21-keys.sh`). 50 ms poll, 2-sample
+  debounce, reports `KEY_POWER` as input device `t2s-s2mps23-pwrkey`.
+  Errors keep the last state and retry (no permanent disable).
+- **Volume keys:** were already in the DTS as `gpio-keys-polled`
+  (gpa0-3 = up, gpa0-4 = down, active-low, `KEYBOARD_GPIO_POLLED=y`);
+  v88 adds the stock `debounce-interval = <15>`. Unverified on hardware —
+  test with `evtest`. No `wakeup-source` (the polled driver rejects it).
+- **Brightness (new):** `t2s_s6e3fab_bl.c` (`t2s,s6e3fab-backlight`, DSIM
+  0x19ec0000). This AMOLED has no PWM backlight; brightness is DCS 0x51 to
+  the DDIC (vendor `panel-samsung-s6e3fab.c:s6e3fab_set_light`). The driver
+  programs only DSIM command registers (PKT_GO_EN/PKTHDR/FIFO status),
+  refuses video mode, all waits bounded. Control via
+  `/sys/class/backlight/s6e3fab-bl/brightness` (0..255, default 255 = LK
+  state; nothing is written at probe). XNU has no brightness either (its
+  display-off just paints black), so there was nothing to port there.
+- Config: `t2s-v88.fragment` adds `CONFIG_BACKLIGHT_CLASS_DEVICE=y`.
+- On-device test order: flash, `evtest` volume + power, then
+  `echo 128 > /sys/class/backlight/s6e3fab-bl/brightness`.
+  Caveat: `KEY_POWER` goes to logind like any power button; if suspend
+  misbehaves, set `HandlePowerKey=poweroff` (or `ignore`) in logind.conf.
+
+## 8. Notes
+
+- Downstream SM-G996B kernel source (drivers, `exynos-reboot.c`, ACPM/PMIC code) is the reference for the power-off work.
+- Keep `RTC_SYSTOHC` off until RTC write behaviour is fully characterised.

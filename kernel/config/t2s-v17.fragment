@@ -1,0 +1,10 @@
+# v14 additions (merge after t2s-v13.fragment). dwc3 needs the generic PHY framework to find t2s_usbphy.c.
+CONFIG_GENERIC_PHY=y
+CONFIG_MAILBOX=y
+CONFIG_EXYNOS_MBOX=y
+CONFIG_EXYNOS_ACPM_PROTOCOL=y
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_HCTOSYS=y
+CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
+# CONFIG_RTC_SYSTOHC is not set
+CONFIG_RTC_INTF_DEV=y

@@ -1,0 +1,206 @@
+diff --git a/Documentation/devicetree/bindings/pinctrl/samsung,pinctrl.yaml b/Documentation/devicetree/bindings/pinctrl/samsung,pinctrl.yaml
+index 1feb6a6fc..d5d71d57b 100644
+--- a/Documentation/devicetree/bindings/pinctrl/samsung,pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/samsung,pinctrl.yaml
+@@ -40,6 +40,7 @@ properties:
+       - google,gs101-pinctrl
+       - samsung,s3c64xx-pinctrl
+       - samsung,s5pv210-pinctrl
++      - samsung,exynos2100-pinctrl
+       - samsung,exynos2200-pinctrl
+       - samsung,exynos3250-pinctrl
+       - samsung,exynos4210-pinctrl
+diff --git a/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c b/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+index 1aa977d2a..c03911daa 100644
+--- a/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
++++ b/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+@@ -2321,3 +2321,164 @@ const struct samsung_pinctrl_of_match_data artpec9_of_data __initconst = {
+ 	.ctrl		= artpec9_pin_ctrl,
+ 	.num_ctrl	= ARRAY_SIZE(artpec9_pin_ctrl),
+ };
++
++/*
++ * Exynos2100 (Samsung Galaxy S21 family). Bank tables ported from the vendor
++ * (SM-G996B) kernel, non-EVT0 layout; verified against the live device tree
++ * (same controllers, same banks, same pctl offsets, alias order pinctrl0..7).
++ *
++ * ALIVE, CMGP and CMGPEINT banks are registered as EINTN: their wakeup-EINT
++ * wiring needs a per-bank interrupt setup that has not been checked on this
++ * SoC yet, GPIO/pinmux works without it.
++ */
++#define EXYNOS2100_PIN_BANK_EINTN_OFF(pins, reg, id)	\
++	{						\
++		.type		= &exynos850_bank_type_off,	\
++		.pctl_offset	= reg,			\
++		.nr_pins	= pins,			\
++		.eint_type	= EINT_TYPE_NONE,	\
++		.name		= id			\
++	}
++
++/* pin-controller 0 (GPIO_ALIVE, 0x15850000) */
++static struct samsung_pin_bank_data exynos2100_pin_banks0[] = {
++	EXYNOS850_PIN_BANK_EINTN(4, 0x000, "gpq0"),
++	EXYNOS850_PIN_BANK_EINTN(3, 0x020, "gpq1"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x040, "gpq2"),
++	EXYNOS850_PIN_BANK_EINTN(4, 0x060, "gpb5"),
++};
++
++/* pin-controller 1 (GPIO_CMGP, 0x14e30000) */
++static struct samsung_pin_bank_data exynos2100_pin_banks1[] = {
++	EXYNOS850_PIN_BANK_EINTN(2, 0x000, "gpm0"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x020, "gpm1"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x040, "gpm2"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x060, "gpm3"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x080, "gpm4"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x0a0, "gpm5"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x0c0, "gpm6"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x0e0, "gpm7"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x100, "gpm8"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x120, "gpm9"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x140, "gpm10"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x160, "gpm11"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x180, "gpm12"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x1a0, "gpm13"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x1c0, "gpm14"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x1e0, "gpm15"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x200, "gpm16"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x220, "gpm17"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x240, "gpm18"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x260, "gpm19"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x280, "gpm20"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x2a0, "gpm21"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x2c0, "gpm22"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x2e0, "gpm23"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x300, "gpm24"),
++	EXYNOS850_PIN_BANK_EINTN(1, 0x320, "gpm25"),
++};
++
++/* pin-controller 2 (GPIO_CMGPEINT, 0x14ec0000): volume keys are gpa0-3/gpa0-4 */
++static struct samsung_pin_bank_data exynos2100_pin_banks2[] = {
++	EXYNOS850_PIN_BANK_EINTN(8, 0x000, "gpa0"),
++	EXYNOS850_PIN_BANK_EINTN(8, 0x020, "gpa1"),
++	EXYNOS850_PIN_BANK_EINTN(8, 0x040, "gpa2"),
++	EXYNOS850_PIN_BANK_EINTN(8, 0x060, "gpa3"),
++	EXYNOS850_PIN_BANK_EINTN(2, 0x080, "gpa4"),
++};
++
++/* pin-controller 3 (GPIO_HSI1, 0x11040000) */
++static struct samsung_pin_bank_data exynos2100_pin_banks3[] = {
++	EXYNOS850_PIN_BANK_EINTG(4, 0x000, "gpf0", 0x00),
++	EXYNOS850_PIN_BANK_EINTG(6, 0x020, "gpf1", 0x04),
++	EXYNOS850_PIN_BANK_EINTG(3, 0x040, "gpf2", 0x08),
++};
++
++/* pin-controller 4 (GPIO_PERIC0, 0x10430000): debug UART is gpg0-2/3 */
++static struct samsung_pin_bank_data exynos2100_pin_banks4[] = {
++	EXYNOS850_PIN_BANK_EINTG(4, 0x000, "gpp0", 0x00),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x020, "gpp1", 0x04),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x040, "gpp2", 0x08),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x060, "gpp3", 0x0c),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x080, "gpp4", 0x10),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x0a0, "gpp5", 0x14),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x0c0, "gpp13", 0x18),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x0e0, "gpp14", 0x1c),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x100, "gpp15", 0x20),
++	EXYNOS850_PIN_BANK_EINTG(6, 0x120, "gpg0", 0x24),
++};
++
++/* pin-controller 5 (GPIO_PERIC1, 0x10730000) */
++static struct samsung_pin_bank_data exynos2100_pin_banks5[] = {
++	EXYNOS850_PIN_BANK_EINTG(4, 0x000, "gpb3", 0x00),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x020, "gpb4", 0x04),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x040, "gpp11", 0x08),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x060, "gpp12", 0x0c),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x080, "gpp16", 0x10),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x0a0, "gpp17", 0x14),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x0c0, "gpp18", 0x18),
++	EXYNOS850_PIN_BANK_EINTG(6, 0x0e0, "gpg1", 0x1c),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x100, "gpg2", 0x20),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x120, "gpb0", 0x24),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x140, "gpb1", 0x28),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x160, "gpb2", 0x2c),
++};
++
++/* pin-controller 6 (GPIO_PERIC2, 0x11d30000) */
++static struct samsung_pin_bank_data exynos2100_pin_banks6[] = {
++	EXYNOS850_PIN_BANK_EINTG(4, 0x000, "gpp6", 0x00),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x020, "gpp7", 0x04),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x040, "gpp8", 0x08),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x060, "gpp9", 0x0c),
++	EXYNOS850_PIN_BANK_EINTG(4, 0x080, "gpp10", 0x10),
++};
++
++/* pin-controller 7 (GPIO_VTS, 0x15580000) */
++static struct samsung_pin_bank_data exynos2100_pin_banks7[] = {
++	EXYNOS2100_PIN_BANK_EINTN_OFF(7, 0x000, "gpv0"),
++};
++
++static const struct samsung_pin_ctrl exynos2100_pin_ctrl[] = {
++	{
++		/* pin-controller instance 0 ALIVE data */
++		.pin_banks	= exynos2100_pin_banks0,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks0),
++	}, {
++		/* pin-controller instance 1 CMGP data */
++		.pin_banks	= exynos2100_pin_banks1,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks1),
++	}, {
++		/* pin-controller instance 2 CMGPEINT data */
++		.pin_banks	= exynos2100_pin_banks2,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks2),
++	}, {
++		/* pin-controller instance 3 HSI1 data */
++		.pin_banks	= exynos2100_pin_banks3,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks3),
++		.eint_gpio_init = exynos_eint_gpio_init,
++	}, {
++		/* pin-controller instance 4 PERIC0 data */
++		.pin_banks	= exynos2100_pin_banks4,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks4),
++		.eint_gpio_init = exynos_eint_gpio_init,
++	}, {
++		/* pin-controller instance 5 PERIC1 data */
++		.pin_banks	= exynos2100_pin_banks5,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks5),
++		.eint_gpio_init = exynos_eint_gpio_init,
++	}, {
++		/* pin-controller instance 6 PERIC2 data */
++		.pin_banks	= exynos2100_pin_banks6,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks6),
++		.eint_gpio_init = exynos_eint_gpio_init,
++	}, {
++		/* pin-controller instance 7 VTS data */
++		.pin_banks	= exynos2100_pin_banks7,
++		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks7),
++	},
++};
++
++const struct samsung_pinctrl_of_match_data exynos2100_of_data __initconst = {
++	.ctrl		= exynos2100_pin_ctrl,
++	.num_ctrl	= ARRAY_SIZE(exynos2100_pin_ctrl),
++};
+diff --git a/drivers/pinctrl/samsung/pinctrl-samsung.c b/drivers/pinctrl/samsung/pinctrl-samsung.c
+index 5ecc9ed4c..a251b5243 100644
+--- a/drivers/pinctrl/samsung/pinctrl-samsung.c
++++ b/drivers/pinctrl/samsung/pinctrl-samsung.c
+@@ -1488,6 +1488,8 @@ static const struct of_device_id samsung_pinctrl_dt_match[] = {
+ 		.data = &artpec9_of_data },
+ 	{ .compatible = "google,gs101-pinctrl",
+ 		.data = &gs101_of_data },
++	{ .compatible = "samsung,exynos2100-pinctrl",
++		.data = &exynos2100_of_data },
+ 	{ .compatible = "samsung,exynos2200-pinctrl",
+ 		.data = &exynos2200_of_data },
+ 	{ .compatible = "samsung,exynos5433-pinctrl",
+diff --git a/drivers/pinctrl/samsung/pinctrl-samsung.h b/drivers/pinctrl/samsung/pinctrl-samsung.h
+index bb02fb49b..53dcf64d3 100644
+--- a/drivers/pinctrl/samsung/pinctrl-samsung.h
++++ b/drivers/pinctrl/samsung/pinctrl-samsung.h
+@@ -383,6 +383,7 @@ struct samsung_pmx_func {
+ /* list of all exported SoC specific data */
+ extern const struct samsung_pinctrl_of_match_data artpec8_of_data;
+ extern const struct samsung_pinctrl_of_match_data artpec9_of_data;
++extern const struct samsung_pinctrl_of_match_data exynos2100_of_data;
+ extern const struct samsung_pinctrl_of_match_data exynos2200_of_data;
+ extern const struct samsung_pinctrl_of_match_data exynos3250_of_data;
+ extern const struct samsung_pinctrl_of_match_data exynos4210_of_data;

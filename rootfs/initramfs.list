@@ -1,0 +1,25 @@
+dir /dev 755 0 0
+dir /proc 755 0 0
+dir /sys 755 0 0
+dir /d 755 0 0
+dir /bin 755 0 0
+dir /sbin 755 0 0
+dir /lib 755 0 0
+dir /lib/firmware 755 0 0
+dir /tmp 1777 0 0
+dir /newroot 755 0 0
+nod /dev/console 600 0 0 c 5 1
+nod /dev/mem 600 0 0 c 1 1
+nod /dev/null 666 0 0 c 1 3
+nod /dev/zero 666 0 0 c 1 5
+file /init /w/artifacts/init 755 0 0
+file /bin/busybox /w/artifacts/busybox 755 0 0
+file /rootfs.sh /w/artifacts/rootfs.sh 644 0 0
+file /lib/firmware/cs40l20.bin /w/firmware/cs40l25a/cs40l20.bin 644 0 0
+file /lib/firmware/cs40l20.wmfw /w/firmware/cs40l25a/cs40l20.wmfw 644 0 0
+file /lib/firmware/cs40l25a.wmfw /w/firmware/cs40l25a/cs40l25a.wmfw 644 0 0
+file /lib/firmware/cs40l25a_cal.wmfw /w/firmware/cs40l25a/cs40l25a_cal.wmfw 644 0 0
+file /lib/firmware/cs40l25a_clab.bin /w/firmware/cs40l25a/cs40l25a_clab.bin 644 0 0
+file /lib/firmware/cs40l25a_clab.wmfw /w/firmware/cs40l25a/cs40l25a_clab.wmfw 644 0 0
+file /lib/firmware/cs40l25a_exc.bin /w/firmware/cs40l25a/cs40l25a_exc.bin 644 0 0
+file /lib/firmware/cs40l25a_f0.bin /w/firmware/cs40l25a/cs40l25a_f0.bin 644 0 0

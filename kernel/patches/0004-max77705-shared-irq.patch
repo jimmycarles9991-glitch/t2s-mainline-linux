@@ -1,0 +1,13 @@
+diff --git a/drivers/power/supply/max77705_charger.c b/drivers/power/supply/max77705_charger.c
+index 63b0b4f0c..7aa1c490b 100644
+--- a/drivers/power/supply/max77705_charger.c
++++ b/drivers/power/supply/max77705_charger.c
+@@ -641,7 +641,7 @@ static int max77705_charger_probe(struct i2c_client *i2c)
+ 		return PTR_ERR(chg->psy_chg);
+ 
+ 	ret = devm_regmap_add_irq_chip(chg->dev, chg->regmap, i2c->irq,
+-					IRQF_ONESHOT, 0,
++					IRQF_ONESHOT | IRQF_SHARED, 0,
+ 					chip_desc, &irq_data);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to add irq chip\n");
