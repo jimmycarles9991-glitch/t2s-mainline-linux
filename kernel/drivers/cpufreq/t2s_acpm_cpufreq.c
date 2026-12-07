@@ -2,32 +2,37 @@
 /*
  * t2s_acpm_cpufreq.c - Galaxy S21+ (Exynos 2100) cpufreq over ACPM DVFS.
  *
- * Three cluster policies (A55 x4 = ACPM id 2, A78 x3 = id 3, X1 x1 = id 4,
- * channel 5) driving the same acpm->ops->dvfs.set_rate() the debugfs
- * t2s-dvfs/t2s-gov experiments in t2s_acpm_rtc.c already use. Voltage
- * selection for a given frequency is done by the APM firmware.
- * Frequency tables are the vendor exynos-acme cpufreq_domainN
- * freq-table values from the live DT (kHz).
+ * Pattern follows Bentlybro/z3s-mainline-linux exynos990-cpufreq (same
+ * ACPM DVFS channel 5, clusters id 2/3/4): cached .get (firmware
+ * get_rate unreliable), manual freq-table/mask setup in .init (no
+ * cpufreq_generic_init), NEED_INITIAL_FREQ_CHECK + per-policy-governor
+ * flags, generic verify. Frequency tables are the vendor ECT OPPs
+ * from the live DT (kHz).
  *
- * Note: the debugfs t2s-gov polling governor in t2s_acpm_rtc.c also calls
- * set_rate; it is off unless enabled via debugfs - leave it off now that
- * cpufreq owns the rates.
+ * Differences from z3s for this first bring-up: registered from
+ * late_initcall (our kernel is built-in-only, no modules), and
+ * cpuinfo.max_freq is capped mid-table (1482/1560/1560 MHz) until
+ * thermals at higher OPPs are measured on device. Raise the caps
+ * in t2s_clusters once proven.
  */
 #include <linux/cpufreq.h>
 #include <linux/cpumask.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
+#include <linux/units.h>
 
 #define T2S_DVFS_CHAN	5
 
 struct t2s_cluster {
 	unsigned int acpm_id;
+	unsigned int lo, hi;		/* cpu range */
 	const unsigned int *freqs;	/* kHz, ascending */
 	unsigned int nfreqs;
-	struct cpufreq_frequency_table *table;	/* built in init */
-	unsigned int cur_khz;		/* cached current rate (boot OPP) */
-	unsigned int max_cap_khz;	/* initial policy->max clamp */
+	unsigned int cur_khz;		/* cached current rate */
+	unsigned int max_cap_khz;	/* initial cpuinfo.max_freq cap */
 };
 
 static const unsigned int t2s_freq_cl0[] = {
@@ -48,148 +53,139 @@ static const unsigned int t2s_freq_cl2[] = {
 	2704, 2808, 2912, 2990,
 };
 
-/* v124 retry: cur/max_cap start at the known-good boot OPPs
- * (A55 1066 / A78 1040 / X1 1040 MHz, t2s-dvfs debugfs defaults).
- * v100 died ~6 s after registering, most likely the performance
- * governor pinning max clocks at boot (thermal/power). Clamping
- * policy->max to the boot OPPs for the first test exercises the
- * governor without the boost; raise via sysfs once stable. */
 static struct t2s_cluster t2s_clusters[] = {
-	{ .acpm_id = 2, .freqs = t2s_freq_cl0, .nfreqs = ARRAY_SIZE(t2s_freq_cl0),
-	  .cur_khz = 1066, .max_cap_khz = 1066 },
-	{ .acpm_id = 3, .freqs = t2s_freq_cl1, .nfreqs = ARRAY_SIZE(t2s_freq_cl1),
-	  .cur_khz = 1040, .max_cap_khz = 1040 },
-	{ .acpm_id = 4, .freqs = t2s_freq_cl2, .nfreqs = ARRAY_SIZE(t2s_freq_cl2),
-	  .cur_khz = 1040, .max_cap_khz = 1040 },
+	{ .acpm_id = 2, .lo = 0, .hi = 3, .freqs = t2s_freq_cl0,
+	  .nfreqs = ARRAY_SIZE(t2s_freq_cl0), .cur_khz = 1066, .max_cap_khz = 1482 },
+	{ .acpm_id = 3, .lo = 4, .hi = 6, .freqs = t2s_freq_cl1,
+	  .nfreqs = ARRAY_SIZE(t2s_freq_cl1), .cur_khz = 1040, .max_cap_khz = 1560 },
+	{ .acpm_id = 4, .lo = 7, .hi = 7, .freqs = t2s_freq_cl2,
+	  .nfreqs = ARRAY_SIZE(t2s_freq_cl2), .cur_khz = 1040, .max_cap_khz = 1560 },
 };
 
-/* cpu_logical index ranges per cluster (DTS order: 0-3 A55, 4-6 A78, 7 X1) */
-static const struct { unsigned int lo, hi; } t2s_cluster_cpus[] = {
-	{ 0, 3 }, { 4, 6 }, { 7, 7 },
-};
+static struct t2s_cluster *t2s_cluster_for_cpu(unsigned int cpu)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(t2s_clusters); i++)
+		if (cpu >= t2s_clusters[i].lo && cpu <= t2s_clusters[i].hi)
+			return &t2s_clusters[i];
+	return NULL;
+}
 
 static struct acpm_handle *t2s_cpufreq_acpm;
+static struct platform_device *t2s_cpufreq_pdev;
 static DEFINE_MUTEX(t2s_cpufreq_lock);
 
 static int t2s_cpufreq_target_index(struct cpufreq_policy *policy,
 				    unsigned int index)
 {
 	struct t2s_cluster *cl = policy->driver_data;
-	unsigned long freq = cl->freqs[index] * 1000UL;
+	unsigned int khz = policy->freq_table[index].frequency;
 	int ret;
 
 	mutex_lock(&t2s_cpufreq_lock);
 	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
-						  T2S_DVFS_CHAN, cl->acpm_id, freq);
+						  T2S_DVFS_CHAN, cl->acpm_id,
+						  (unsigned long)khz * HZ_PER_KHZ);
 	if (!ret)
-		cl->cur_khz = cl->freqs[index];
+		cl->cur_khz = khz;
 	mutex_unlock(&t2s_cpufreq_lock);
 	if (ret)
-		pr_warn_ratelimited("t2s-cpufreq: set_rate cl%u %lu Hz failed: %d\n",
-				    cl->acpm_id, freq, ret);
+		pr_warn_ratelimited("t2s-cpufreq: set_rate cl%u %u kHz failed: %d\n",
+				    cl->acpm_id, khz, ret);
 	return ret;
 }
 
-/* Cached-rate get: the ACPM get_rate mailbox op does not track the
- * live clock (see t2s-dvfs notes) and a mailbox read in policy init
- * is an unnecessary hang risk. Report the last rate we set (boot
- * OPP initially, which t2s_acpm_rtc's boot defaults programmed). */
 static unsigned int t2s_cpufreq_get(unsigned int cpu)
 {
-	struct t2s_cluster *cl;
+	struct t2s_cluster *cl = t2s_cluster_for_cpu(cpu);
 
-	if (cpu > 7)
-		return 0;
-	cl = &t2s_clusters[cpu <= 3 ? 0 : (cpu <= 6 ? 1 : 2)];
-	return cl->cur_khz;
-}
-
-static int t2s_cpufreq_verify(struct cpufreq_policy_data *policy)
-{
-	cpufreq_verify_within_cpu_limits(policy);
-	return 0;
+	return cl ? cl->cur_khz : 0;
 }
 
 static int t2s_cpufreq_init(struct cpufreq_policy *policy)
 {
-	struct t2s_cluster *cl;
-	unsigned int i, cpu = policy->cpu;
-	int ret;
+	struct t2s_cluster *cl = t2s_cluster_for_cpu(policy->cpu);
+	struct cpufreq_frequency_table *ft;
+	unsigned int i, cpu;
 
-	if (cpu > 7)
+	if (!cl)
 		return -ENODEV;
-	cl = &t2s_clusters[cpu <= 3 ? 0 : (cpu <= 6 ? 1 : 2)];
-	if (!cl->table) {
-		cl->table = kcalloc(cl->nfreqs + 1, sizeof(*cl->table),
-				    GFP_KERNEL);
-		if (!cl->table)
-			return -ENOMEM;
-		for (i = 0; i < cl->nfreqs; i++)
-			cl->table[i].frequency = cl->freqs[i];
-		cl->table[i].frequency = CPUFREQ_TABLE_END;
-	}
+
+	ft = kcalloc(cl->nfreqs + 1, sizeof(*ft), GFP_KERNEL);
+	if (!ft)
+		return -ENOMEM;
+	for (i = 0; i < cl->nfreqs; i++)
+		ft[i].frequency = cl->freqs[i];
+	ft[cl->nfreqs].frequency = CPUFREQ_TABLE_END;
+
+	for (cpu = cl->lo; cpu <= cl->hi; cpu++)
+		if (cpu_possible(cpu))
+			cpumask_set_cpu(cpu, policy->cpus);
+
+	policy->freq_table = ft;
 	policy->driver_data = cl;
-	cpufreq_generic_init(policy, cl->table, 1000000);	/* ~1 ms mailbox */
-	/* generic_init setall()s the mask; restrict to this cluster */
-	cpumask_clear(policy->cpus);
-	for (i = t2s_cluster_cpus[cl - t2s_clusters].lo;
-	     i <= t2s_cluster_cpus[cl - t2s_clusters].hi; i++)
-		cpumask_set_cpu(i, policy->cpus);
+	policy->cpuinfo.transition_latency = 2 * NSEC_PER_MSEC;
 	policy->cpuinfo.min_freq = cl->freqs[0];
-	policy->cpuinfo.max_freq = cl->freqs[cl->nfreqs - 1];
-	policy->min = policy->cpuinfo.min_freq;
-	policy->max = cl->max_cap_khz;	/* clamped for first bring-up test */
-	policy->cur = cl->cur_khz;
-	pr_info("t2s-cpufreq: policy cpu%u cluster acpm%u cur=%u max_cap=%u (table max %u)\n",
-		cpu, cl->acpm_id, policy->cur, policy->max, policy->cpuinfo.max_freq);
-	ret = cpufreq_table_validate_and_sort(policy);
-	return ret;
+	policy->cpuinfo.max_freq = cl->max_cap_khz;
+
+	pr_err("t2s-cpufreq: init policy cpu%u acpm%u cur=%u cap=%u\n",
+	       policy->cpu, cl->acpm_id, cl->cur_khz, cl->max_cap_khz);
+	return 0;
+}
+
+static void t2s_cpufreq_exit(struct cpufreq_policy *policy)
+{
+	kfree(policy->freq_table);
 }
 
 static struct cpufreq_driver t2s_cpufreq_driver = {
 	.name		= "t2s-acpm-cpufreq",
-	.flags		= CPUFREQ_CONST_LOOPS,
-	.verify		= t2s_cpufreq_verify,
+	.flags		= CPUFREQ_NEED_INITIAL_FREQ_CHECK |
+			  CPUFREQ_HAVE_GOVERNOR_PER_POLICY,
+	.verify		= cpufreq_generic_frequency_table_verify,
 	.target_index	= t2s_cpufreq_target_index,
 	.get		= t2s_cpufreq_get,
 	.init		= t2s_cpufreq_init,
+	.exit		= t2s_cpufreq_exit,
+	/* no .attr: generic attrs are core-provided in this kernel */
 };
 
-static int t2s_cpufreq_probe(struct platform_device *pdev)
+static int __init t2s_cpufreq_module_init(void)
 {
-	struct device *dev = &pdev->dev;
+	struct device_node *np;
 	int ret;
 
-	pr_info("t2s-cpufreq: probe enter\n");
-	if (dev->parent && dev->parent->of_node)
-		t2s_cpufreq_acpm = devm_acpm_get_by_node(dev, dev->parent->of_node);
-	else
-		t2s_cpufreq_acpm = devm_acpm_get_by_phandle(dev);
-	if (IS_ERR(t2s_cpufreq_acpm))
-		return dev_err_probe(dev, PTR_ERR(t2s_cpufreq_acpm), "no acpm\n");
-	pr_info("t2s-cpufreq: acpm acquired, registering driver\n");
+	pr_err("t2s-cpufreq: late init enter\n");
+	t2s_cpufreq_pdev = platform_device_register_simple("t2s-acpm-cpufreq",
+							   PLATFORM_DEVID_NONE,
+							   NULL, 0);
+	if (IS_ERR(t2s_cpufreq_pdev))
+		return PTR_ERR(t2s_cpufreq_pdev);
+
+	np = of_find_compatible_node(NULL, NULL, "samsung,exynos2100-acpm-ipc");
+	if (!np) {
+		ret = -ENODEV;
+		goto err;
+	}
+	t2s_cpufreq_acpm = devm_acpm_get_by_node(&t2s_cpufreq_pdev->dev, np);
+	of_node_put(np);
+	if (IS_ERR(t2s_cpufreq_acpm)) {
+		ret = PTR_ERR(t2s_cpufreq_acpm);
+		goto err;
+	}
+	pr_err("t2s-cpufreq: acpm acquired, registering driver\n");
 
 	ret = cpufreq_register_driver(&t2s_cpufreq_driver);
-	pr_info("t2s-cpufreq: register_driver ret %d\n", ret);
+	pr_err("t2s-cpufreq: register_driver ret %d\n", ret);
+	if (ret)
+		goto err;
+	return 0;
+err:
+	platform_device_unregister(t2s_cpufreq_pdev);
 	return ret;
 }
+late_initcall(t2s_cpufreq_module_init);
 
-static void t2s_cpufreq_remove(struct platform_device *pdev)
-{
-	cpufreq_unregister_driver(&t2s_cpufreq_driver);
-}
-
-static const struct of_device_id t2s_cpufreq_match[] = {
-	{ .compatible = "t2s,acpm-cpufreq" },
-	{ }
-};
-
-static struct platform_driver t2s_cpufreq_driver_main = {
-	.probe = t2s_cpufreq_probe,
-	.remove = t2s_cpufreq_remove,
-	.driver = {
-		.name = "t2s-acpm-cpufreq",
-		.of_match_table = t2s_cpufreq_match,
-	},
-};
-builtin_platform_driver(t2s_cpufreq_driver_main);
+MODULE_DESCRIPTION("Exynos2100 ACPM cpufreq driver (t2s)");
+MODULE_LICENSE("GPL");
