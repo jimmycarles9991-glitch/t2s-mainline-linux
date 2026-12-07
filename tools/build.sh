@@ -1,4 +1,8 @@
 #!/bin/sh
+# v123d: ROOT CAUSE of panel flash bug (journal-proven): refresh work
+#       queued "48 Hz" at blank/shutdown (vrefresh=0 bucketed to 48),
+#       writing v98 AOR/VFP config to the sleeping panel. 48 path
+#       deleted, invalid rates ignored, sleeping panel never touched.
 # v123c: panel blank proper (scanout+backlight): full vendor suspend
 #       (DISPOFF+SLPIN) on disable/shutdown, full displayon replay
 #       (DSC PRA/PPS, SLPOUT, B9, BCTRL, TE, ESD, FFC, fps, DISPON) on
