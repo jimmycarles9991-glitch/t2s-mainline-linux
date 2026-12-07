@@ -22,7 +22,10 @@
  */
 #include <linux/clk.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/io.h>
+#include <linux/mutex.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -33,6 +36,8 @@ struct t2s_dp {
 	void __iomem *ctrl;
 	void __iomem *phy;
 	struct clk *aclk;
+	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
+	struct mutex aux_lock;
 	struct dentry *dbg;
 };
 
@@ -85,6 +90,145 @@ static int t2s_dp_regs_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(t2s_dp_regs);
 
+/* ---- DP AUX (M2): vendor displayport_reg_* transplant, ctrl window only ---- */
+#define DP_AUX_CONTROL		0x1000
+#define DP_AUX_PN_INV		BIT(1)
+#define DP_AUX_TOUT_MODE	(0x03 << 12)
+#define DP_AUX_TRAN_START	0x1004
+#define DP_AUX_BUF_CLEAR	0x1008
+#define DP_AUX_REQ_CONTROL	0x1010
+#define DP_AUX_REQ_COMM		(0x0f << 28)
+#define DP_AUX_REQ_ADDR		(0xfffff << 8)
+#define DP_AUX_REQ_LEN		(0x3f << 0)
+#define DP_AUX_CMD_CONTROL	0x1014
+#define DP_AUX_DEFER_EN		BIT(8)
+#define DP_AUX_MONITOR_1	0x1018
+#define DP_AUX_CMD_STATUS	(0x0f << 8)
+#define DP_AUX_MONITOR_2	0x101c
+#define DP_AUX_RX_DATA0		0x1040
+#define DP_DPCD_READ		0x9
+
+static void t2s_dp_rmw(struct t2s_dp *dp, unsigned int off, u32 mask, u32 val)
+{
+	u32 v = readl(dp->ctrl + off);
+
+	writel((v & ~mask) | (val & mask), dp->ctrl + off);
+}
+
+static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
+{
+	int attempt, ret = -EIO;
+	u32 i;
+
+	if (len < 1 || len > 16)
+		return -EINVAL;
+	mutex_lock(&dp->aux_lock);
+	/* PCS + AUX function enables (vendor displayport_reg_function_enable subset) */
+	t2s_dp_rmw(dp, 0x18, BIT(1) | BIT(0), BIT(1) | BIT(0));
+	for (attempt = 0; attempt < 3 && ret; attempt++) {
+		u32 cnt = 5000, state, m1, m2;
+
+		t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_COMM, DP_DPCD_READ << 28);
+		t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_ADDR, addr << 8);
+		t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_LEN, len - 1);
+		t2s_dp_rmw(dp, DP_AUX_BUF_CLEAR, BIT(0), BIT(0));
+		t2s_dp_rmw(dp, DP_AUX_CMD_CONTROL, DP_AUX_DEFER_EN, DP_AUX_DEFER_EN);
+		t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_TOUT_MODE, DP_AUX_TOUT_MODE);
+		t2s_dp_rmw(dp, DP_AUX_TRAN_START, BIT(0), BIT(0));
+		do {
+			state = readl(dp->ctrl + DP_AUX_TRAN_START) & BIT(0);
+			if (state)
+				usleep_range(10, 11);
+			cnt--;
+		} while (state && cnt);
+		if (!cnt) {
+			dev_err(dp->dev, "AUX_TRAN_START timeout\n");
+			ret = -ETIMEDOUT;
+			break;
+		}
+		m1 = readl(dp->ctrl + DP_AUX_MONITOR_1);
+		m2 = readl(dp->ctrl + DP_AUX_MONITOR_2);
+		if ((m1 & DP_AUX_CMD_STATUS) || m2) {
+			dev_dbg(dp->dev, "AUX attempt %d status m1=%#x m2=%#x\n",
+				attempt, m1, m2);
+			continue;
+		}
+		for (i = 0; i < len; i++) {
+			u32 w = readl(dp->ctrl + DP_AUX_RX_DATA0 + (i / 4) * 4);
+
+			buf[i] = (w >> ((i % 4) * 8)) & 0xff;
+		}
+		ret = 0;
+	}
+	mutex_unlock(&dp->aux_lock);
+	return ret;
+}
+
+static int t2s_dp_mux_on(struct t2s_dp *dp, int orient)
+{
+	int dir;
+
+	if (dp->aux_oe)
+		gpiod_set_value(dp->aux_oe, 0);	/* vendor: OE low = aux switch on */
+	msleep(100);
+	dir = orient;
+	if (dir < 0 && dp->usb_dir)
+		dir = gpiod_get_value(dp->usb_dir);
+	if (dir < 0)
+		dir = 0;
+	if (dp->sbu_sel)
+		gpiod_set_value(dp->sbu_sel, dir ? 1 : 0);	/* vendor: sbu_sel = usb_dir */
+	t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_PN_INV, dir ? DP_AUX_PN_INV : 0);
+	return dir;
+}
+
+static ssize_t t2s_dp_aux_read_write(struct file *f, const char __user *ubuf,
+				     size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	char buf[64];
+	u32 addr, length;
+	int orient = -1, dir, ret;
+	u8 data[16] = { 0 };
+
+	if (len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = 0;
+	if (sscanf(buf, "%x %u %d", &addr, &length, &orient) < 2)
+		return -EINVAL;
+	dir = t2s_dp_mux_on(dp, orient);
+	ret = t2s_dp_aux_read(dp, addr, length, data);
+	if (ret)
+		dev_info(dp->dev, "AUX read addr=%#x len=%u orient=%d(dir=%d) ret=%d\n",
+			 addr, length, orient, dir, ret);
+	else
+		dev_info(dp->dev, "AUX read addr=%#x len=%u orient=%d(dir=%d) ret=0 data=%16ph\n",
+			 addr, length, orient, dir, data);
+	return ret ? ret : len;
+}
+
+static const struct file_operations t2s_dp_aux_read_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_aux_read_write,
+};
+
+static int t2s_dp_mux_show(struct seq_file *m, void *v)
+{
+	struct t2s_dp *dp = m->private;
+	u32 hpd = readl(dp->ctrl + 0x28);
+
+	seq_printf(m, "usb_dir=%d aux_oe=%d sbu_sel=%d HPD_CTRL=0x%08x HPD_STATUS=%d\n",
+		   dp->usb_dir ? gpiod_get_value(dp->usb_dir) : -1,
+		   dp->aux_oe ? gpiod_get_value(dp->aux_oe) : -1,
+		   dp->sbu_sel ? gpiod_get_value(dp->sbu_sel) : -1,
+		   hpd, !!(hpd & BIT(8)));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(t2s_dp_mux);
+
 static int t2s_dp_probe(struct platform_device *pdev)
 {
 	struct t2s_dp *dp;
@@ -124,6 +268,29 @@ static int t2s_dp_probe(struct platform_device *pdev)
 			dev_warn(dp->dev, "aclk enable failed: %d\n", ret);
 	}
 
+	mutex_init(&dp->aux_lock);
+	dp->aux_oe = devm_gpiod_get_optional(&pdev->dev, "aux-sw-oe",
+					     GPIOD_OUT_HIGH);
+	if (IS_ERR(dp->aux_oe)) {
+		dev_warn(dp->dev, "aux-sw-oe gpio: %ld\n", PTR_ERR(dp->aux_oe));
+		dp->aux_oe = NULL;
+	}
+	dp->sbu_sel = devm_gpiod_get_optional(&pdev->dev, "sbu-sw-sel",
+					      GPIOD_OUT_LOW);
+	if (IS_ERR(dp->sbu_sel)) {
+		dev_warn(dp->dev, "sbu-sw-sel gpio: %ld\n", PTR_ERR(dp->sbu_sel));
+		dp->sbu_sel = NULL;
+	}
+	dp->usb_dir = devm_gpiod_get_optional(&pdev->dev, "usb-dir", GPIOD_IN);
+	if (IS_ERR(dp->usb_dir)) {
+		dev_warn(dp->dev, "usb-dir gpio: %ld\n", PTR_ERR(dp->usb_dir));
+		dp->usb_dir = NULL;
+	}
+	dev_info(dp->dev, "mux gpios: oe=%d sbu_sel=%d usb_dir=%d\n",
+		 dp->aux_oe ? gpiod_get_value(dp->aux_oe) : -1,
+		 dp->sbu_sel ? gpiod_get_value(dp->sbu_sel) : -1,
+		 dp->usb_dir ? gpiod_get_value(dp->usb_dir) : -1);
+
 	dev_info(dp->dev, "probe (read-only milestone 1):\n");
 	t2s_dp_dump_regs(dp, NULL);
 
@@ -131,6 +298,10 @@ static int t2s_dp_probe(struct platform_device *pdev)
 	if (!IS_ERR(dp->dbg)) {
 		debugfs_create_file("regs", 0444, dp->dbg, dp,
 				    &t2s_dp_regs_fops);
+		debugfs_create_file("mux", 0444, dp->dbg, dp,
+				    &t2s_dp_mux_fops);
+		debugfs_create_file("aux_read", 0200, dp->dbg, dp,
+				    &t2s_dp_aux_read_fops);
 	}
 
 	return 0;
