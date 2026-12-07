@@ -1087,9 +1087,24 @@ reserved-memory {
         >;
     };
 
+		/* v124: stock gpa2 bank is an irqchip (SPI 65-72); needed so BT
+		 * HOST_WAKE_BT (gpa2-3) can be an interrupt like on stock. */
 		gpa2: gpa2-gpio-bank {
 			gpio-controller;
 			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+			interrupt-parent = <&gic>;
+			interrupts = <
+				GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 71 IRQ_TYPE_LEVEL_HIGH
+				GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH
+			>;
 		};
 
 		gpa3: gpa3-gpio-bank {
@@ -1114,6 +1129,13 @@ tsp_attn_irq: tsp-attn-irq {
                         samsung,pin-function = <0>;
                         samsung,pin-pud = <1>;
                 };
+
+		/* v124: BT HOST_WAKE_BT pin, stock bt-hostwake group verbatim */
+		bt_hostwake: bt-hostwake {
+			samsung,pins = "gpa2-3";
+			samsung,pin-function = <0xf>;
+			samsung,pin-pud = <1>;
+		};
 
 		key_volup: key-volup-pins {
 			samsung,pins = "gpa0-3";
@@ -3041,7 +3063,17 @@ sound {
 			bluetooth {
 				compatible = "brcm,bcm4345c5";
 				local-bd-address = [ 24 96 02 f5 9f 80 ];
-				/* host-wake IRQ skipped on purpose for the first test */
+				/* v124: stock bt-hostwake = gpa2-3 (stock gpios[2]);
+				 * without it hci_bcm never sets chip sleep params and
+				 * A2DP glitches (chip LPM wakes have no host signal).
+				 * interrupts= form (not host-wakeup-gpios) so the pin
+				 * keeps EINT function 0xf - gpiod_direction_input
+				 * would clobber it to GPIO. */
+				interrupt-parent = <&gpa2>;
+				interrupts = <3 IRQ_TYPE_EDGE_RISING 0>;
+				interrupt-names = "host-wakeup";
+				pinctrl-names = "default";
+				pinctrl-0 = <&bt_hostwake>;
 				shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
 				device-wakeup-gpios = <&gpp14 0 GPIO_ACTIVE_HIGH>;
 				/* v31+: A2DP needs far more than 115200 baud (~92 kbit/s). hci_bcm downloads the .hcd at 115200, then switches the chip and UART to max-speed. Tested 921600 (glitchy), 2000000 (better, occasional glitches), 3000000 (same glitches - RF/coexistence floor on the combo chip, RSSI swings -60..-87 dBm at close range, no HCI errors at any baud). Settled on 2000000 for clock margin. */
