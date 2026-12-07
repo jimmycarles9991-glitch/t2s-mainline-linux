@@ -15,6 +15,12 @@ repo. See [`firmware/`](#firmware) for how to supply what you need from your
 own device, and `reference/` (gitignored, local only) holds the stock kernel
 tree and dumps used while developing.
 
+## Screenshots
+
+| fastfetch + GNOME Resources | Settings → Displays: 60/120 Hz switching |
+| --- | --- |
+| ![Terminal running fastfetch on EndeavourOS ARM, over GNOME Resources](docs/screenshots/fastfetch-and-resources.png) | ![GNOME Displays settings showing the 59.98 Hz / 119.97 Hz refresh-rate selector](docs/screenshots/display-refresh-rate.png) |
+
 ## What works
 
 | Subsystem | Status | Key to making it work |
@@ -36,7 +42,7 @@ tree and dumps used while developing.
 ## Repo layout
 
 ```
-docs/                  All write-ups: S21_Exynos2100.md (full notes), PROJECT_STATUS.md, AUDIO_STATUS.md
+docs/                  All write-ups: S21_Exynos2100.md (full notes), PROJECT_STATUS.md, AUDIO_STATUS.md, screenshots/
 kernel/
   patches/             Kernel source deltas applied by the build (0001-0005 small fixes, plus 0100-t2s-intree.patch:
                        the working-tree delta — ABOX audio, sensorhub, sec_input touch, CS40L2X, S2MPU, scanout, PCIe Wi-Fi)
