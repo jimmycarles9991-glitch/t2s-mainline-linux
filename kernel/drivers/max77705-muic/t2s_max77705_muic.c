@@ -56,6 +56,34 @@ static int t2s_muic_read(struct t2s_muic *m, u8 reg)
 	return i2c_smbus_read_byte_data(m->i2c, reg);
 }
 
+/* Vendor opcode mailbox write (max77705_i2c_opcode_write): block write
+ * to OPCODE_WRITE (0x21) = [opcode, data...], then OPCODE_WRITE_END
+ * (0x41) = 0x00. */
+static int t2s_muic_opcode_write(struct t2s_muic *m, u8 opcode,
+				 const u8 *data, u8 len)
+{
+	u8 buf[34];
+	struct i2c_msg msg;
+	int ret;
+
+	if (len > 32)
+		return -EINVAL;
+	buf[0] = 0x21;	/* OPCODE_WRITE reg */
+	buf[1] = opcode;
+	memcpy(buf + 2, data, len);
+	msg.addr = m->i2c->addr;
+	msg.flags = 0;
+	msg.len = 2 + len;
+	msg.buf = buf;
+	ret = i2c_transfer(m->i2c->adapter, &msg, 1);
+	if (ret < 0)
+		return ret;
+	return i2c_smbus_write_byte_data(m->i2c, 0x41, 0x00);
+}
+
+#define MUIC_OPCODE_SET_ALTERNATEMODE	0x55
+#define MUIC_ALTERNATE_MODE_START		0x08	/* 1 << 3 */
+
 static int t2s_muic_bulk_read_opcode(struct t2s_muic *m, u8 *buf)
 {
 	u8 reg = MUIC_OPCODE_READ;
@@ -108,8 +136,8 @@ static void t2s_muic_poll(struct work_struct *work)
 			 pd_int, vdm_int, cc_int);
 		ret = t2s_muic_bulk_read_opcode(m, buf);
 		if (ret >= 0)
-			dev_info(&m->i2c->dev, "opcode block (%d): %33ph\n",
-				 ret, buf);
+			dev_info(&m->i2c->dev, "opcode block op=0x%02x data=%32ph\n",
+				 buf[0], buf + 1);
 		t2s_muic_dump_status(m, "poll-status:");
 	}
 	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(500));
@@ -168,6 +196,17 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	i2c_smbus_write_byte_data(i2c, MUIC_PD_INT_M, 0x00);
 	i2c_smbus_write_byte_data(i2c, MUIC_VDM_INT_M, 0xF0);
 	t2s_muic_dump_status(m, "after-intm-init:");
+
+	/* Phase 2a: ask the MUIC firmware to start alternate-mode
+	 * discovery (vendor OPCODE_SET_ALTERNATEMODE, mode START).
+	 * FW responses/requests are captured by the poll loop. */
+	{
+		u8 mode = MUIC_ALTERNATE_MODE_START;
+
+		ret = t2s_muic_opcode_write(m, MUIC_OPCODE_SET_ALTERNATEMODE,
+					    &mode, 1);
+		dev_info(&i2c->dev, "SET_ALTERNATEMODE ret %d\n", ret);
+	}
 
 	dbg = debugfs_create_dir("t2s-muic", NULL);
 	if (!IS_ERR(dbg))
