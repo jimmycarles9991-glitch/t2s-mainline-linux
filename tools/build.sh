@@ -1,4 +1,6 @@
 #!/bin/sh
+# v121:=v120 + USB OTG host trigger (dwc3 dr_mode=otg, role via
+#       /sys/class/usb_role/*/role) + CONFIG_SND_USB_AUDIO=y (USB DACs).
 # v120:=v119 + S2MPB02 rear flash torch/flashlight: new hsi2c@14f00000 bus +
 #       torch@59 node in DTS v113, minimal GPIO-way torch driver
 #       (kernel/drivers/s2mpb02-flash/, brightness 0-15 = 0-300mA/channel).
@@ -284,7 +286,7 @@ cd "$ROOT"
 mkdir -p artifacts
 STOCK=${STOCK:-$HOME/shtuff/s21-safe/boot-stock.img}
 ENGINE=${ENGINE:-docker}
-OUT=artifacts/boot-mainline120torch.img
+OUT=artifacts/boot-mainline121usb.img
 DTB=artifacts/t2s-kexec-safe.dtb
 [ -f "$STOCK" ] || { echo "no stock image at $STOCK (set STOCK=...)"; exit 1; }
 [ "$(grep -c 's21 probe stub' "$STOCK")" = 0 ] || { echo "$STOCK already contains the stub"; exit 1; }

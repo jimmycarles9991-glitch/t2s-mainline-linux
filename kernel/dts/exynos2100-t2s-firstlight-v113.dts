@@ -546,7 +546,10 @@ reserved-memory {
 		compatible = "snps,dwc3";
 		reg = <0x0 0x10e00000 0x0 0x10000>;
 		interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
-		dr_mode = "peripheral";
+		/* v121: allow software role switching (host trigger via
+		 * the usb_role class role file); default stays peripheral
+		 * until userspace flips it. */
+		dr_mode = "otg";
 		maximum-speed = "high-speed";
 		phys = <&usb2_phy>;
 		phy-names = "usb2-phy";

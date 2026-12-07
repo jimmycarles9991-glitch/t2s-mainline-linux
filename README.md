@@ -35,6 +35,8 @@ tree and dumps used while developing.
 | GPU (Mali-G78) | working | Panfrost + Mesa G78 model (see `mesa/`), `/dev/dri` required for Wayland |
 | Onboard UFS root/storage | working | custom `ufs-e2100` host driver (`kernel/drivers/ufs/`) |
 | USB networking and SSH | working | USB composite gadget; the recovery path if anything else breaks |
+| USB host (OTG) | in progress | DWC3 `dr_mode=otg`, role flipped via `/sys/class/usb_role/*/role` (USB2) — built in v121, awaiting on-device test |
+| USB audio | in progress | `CONFIG_SND_USB_AUDIO=y` (USB DACs/dongles) — built in v121, awaiting on-device test |
 | Touch (S2DOS05) | working | display sub-PMIC LDOs on the second I2C/USI bus |
 | Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
 | Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
