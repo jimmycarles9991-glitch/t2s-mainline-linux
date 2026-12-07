@@ -1,4 +1,9 @@
 #!/bin/sh
+# v120:=v119 + S2MPB02 rear flash torch/flashlight: new hsi2c@14f00000 bus +
+#       torch@59 node in DTS v113, minimal GPIO-way torch driver
+#       (kernel/drivers/s2mpb02-flash/, brightness 0-15 = 0-300mA/channel).
+#       Awaiting on-device test (i2cdetect on the new bus, then
+#       echo <0-15> > /sys/class/leds/torch/brightness).
 # v119:=v117 + undef-handler capture patch (SRAM 0xbe30: mov r0,lr;
 #       mrs r1,spsr; mrs r2,cpsr; b .) - diagnostic build, resolver NOP
 #       removed. Read core0 GPR window (0x18c55000) after fault for PC.
@@ -279,11 +284,11 @@ cd "$ROOT"
 mkdir -p artifacts
 STOCK=${STOCK:-$HOME/shtuff/s21-safe/boot-stock.img}
 ENGINE=${ENGINE:-docker}
-OUT=artifacts/boot-mainline119probe.img
+OUT=artifacts/boot-mainline120torch.img
 DTB=artifacts/t2s-kexec-safe.dtb
 [ -f "$STOCK" ] || { echo "no stock image at $STOCK (set STOCK=...)"; exit 1; }
 [ "$(grep -c 's21 probe stub' "$STOCK")" = 0 ] || { echo "$STOCK already contains the stub"; exit 1; }
-for f in kernel/drivers/acpm-pmic/t2s_acpm_rtc.c kernel/drivers/acpm-pmic/t2s_acpm_peek.c kernel/patches/0001-pinctrl-samsung-add-exynos2100.patch kernel/patches/0002-watchdog-s3c2410-add-exynos2100.patch kernel/patches/0005-arm64-smp-park-after-psci-cpu-off.patch kernel/config/t2s-v13.fragment kernel/config/t2s-v17.fragment kernel/config/t2s-v19.fragment kernel/config/t2s-v20.fragment kernel/config/t2s-v22.fragment kernel/config/t2s-v21.fragment kernel/config/t2s-v24.fragment kernel/config/t2s-v26.fragment kernel/config/t2s-v27.fragment kernel/config/t2s-bt.fragment kernel/config/t2s-v29.fragment kernel/config/t2s-v30.fragment kernel/config/t2s-usbhost.fragment kernel/config/t2s-bthid.fragment kernel/config/t2s-kexec.fragment kernel/config/t2s-scanout.fragment kernel/config/t2s-haptics.fragment kernel/config/t2s-gyro.fragment kernel/config/t2s-v88.fragment kernel/drivers/ufs/ufs-e2100-drv.c kernel/drivers/regulator-s2dos05/t2s_s2dos05.c kernel/drivers/usb-phy/t2s_usbphy.c kernel/drivers/acpm-pmic/t2s_poweroff.c kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c kernel/drivers/display-backlight/t2s_s6e3fab_bl.c rootfs/init.c kernel/drivers/acpm-pmic/t2s_fmp.c rootfs/rootfs.sh.in rootfs/initramfs.list kernel/dts/exynos2100-t2s-firstlight-v112.dts kernel/config/t2s.fragment bootloader/pack.py firmware/cs40l25a/cs40l20.bin firmware/cs40l25a/cs40l25a.wmfw firmware/cs40l25a/cs40l25a_exc.bin firmware/cs40l25a/cs40l25a_f0.bin; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
+for f in kernel/drivers/acpm-pmic/t2s_acpm_rtc.c kernel/drivers/acpm-pmic/t2s_acpm_peek.c kernel/patches/0001-pinctrl-samsung-add-exynos2100.patch kernel/patches/0002-watchdog-s3c2410-add-exynos2100.patch kernel/patches/0005-arm64-smp-park-after-psci-cpu-off.patch kernel/config/t2s-v13.fragment kernel/config/t2s-v17.fragment kernel/config/t2s-v19.fragment kernel/config/t2s-v20.fragment kernel/config/t2s-v22.fragment kernel/config/t2s-v21.fragment kernel/config/t2s-v24.fragment kernel/config/t2s-v26.fragment kernel/config/t2s-v27.fragment kernel/config/t2s-bt.fragment kernel/config/t2s-v29.fragment kernel/config/t2s-v30.fragment kernel/config/t2s-usbhost.fragment kernel/config/t2s-bthid.fragment kernel/config/t2s-kexec.fragment kernel/config/t2s-scanout.fragment kernel/config/t2s-haptics.fragment kernel/config/t2s-gyro.fragment kernel/config/t2s-v88.fragment kernel/drivers/ufs/ufs-e2100-drv.c kernel/drivers/regulator-s2dos05/t2s_s2dos05.c kernel/drivers/usb-phy/t2s_usbphy.c kernel/drivers/acpm-pmic/t2s_poweroff.c kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c kernel/drivers/display-backlight/t2s_s6e3fab_bl.c kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c rootfs/init.c kernel/drivers/acpm-pmic/t2s_fmp.c rootfs/rootfs.sh.in rootfs/initramfs.list kernel/dts/exynos2100-t2s-firstlight-v113.dts kernel/config/t2s.fragment bootloader/pack.py firmware/cs40l25a/cs40l20.bin firmware/cs40l25a/cs40l25a.wmfw firmware/cs40l25a/cs40l25a_exc.bin firmware/cs40l25a/cs40l25a_f0.bin; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
 grep -q shrank bootloader/pack.py || { echo "bootloader/pack.py is not the fixed one"; exit 1; }
 
 # v17: the kernel PHY driver owns the USB PHY now; comment out the boot-time userspace phy_full() call (monitor 'p' still has it).
@@ -347,6 +352,7 @@ cp ../kernel/drivers/acpm-pmic/t2s_poweroff.c drivers/firmware/t2s_poweroff.c
 cp ../kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c drivers/firmware/t2s_s2mps23_keys.c
 cp ../kernel/drivers/display-backlight/t2s_s6e3fab_bl.c drivers/video/backlight/t2s_s6e3fab_bl.c
 cp ../kernel/drivers/regulator-s2dos05/t2s_s2dos05.c drivers/regulator/t2s_s2dos05.c
+cp ../kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c drivers/leds/t2s_s2mpb02_torch.c
 grep -q T2S_CS40L2X drivers/input/misc/Kconfig || printf 'config T2S_CS40L2X\n\tbool "t2s cs40l2x deps"\n\tselect FW_LOADER\n\tselect FW_CS_DSP\n' >> drivers/input/misc/Kconfig
 sed -i '/^obj-y += cs40l2x_s1\.o$/d' drivers/input/misc/Makefile
 grep -q t2s_s2dos05 drivers/regulator/Makefile || echo "obj-y += t2s_s2dos05.o" >> drivers/regulator/Makefile
@@ -354,6 +360,7 @@ grep -q t2s_acpm_rtc drivers/firmware/Makefile || echo "obj-y += t2s_acpm_rtc.o"
 grep -q t2s_poweroff drivers/firmware/Makefile || echo "obj-y += t2s_poweroff.o" >> drivers/firmware/Makefile
 grep -q t2s_s2mps23_keys drivers/firmware/Makefile || echo "obj-y += t2s_s2mps23_keys.o" >> drivers/firmware/Makefile
 grep -q t2s_s6e3fab_bl drivers/video/backlight/Makefile || echo "obj-y += t2s_s6e3fab_bl.o" >> drivers/video/backlight/Makefile
+grep -q t2s_s2mpb02_torch drivers/leds/Makefile || echo "obj-y += t2s_s2mpb02_torch.o" >> drivers/leds/Makefile
 grep -q t2s_acpm_peek drivers/firmware/Makefile || echo "obj-y += t2s_acpm_peek.o" >> drivers/firmware/Makefile
 grep -q t2s_usbphy drivers/phy/Makefile || echo 'obj-\$(CONFIG_GENERIC_PHY) += t2s_usbphy.o' >> drivers/phy/Makefile
 grep -q t2s_fmp drivers/firmware/Makefile || echo "obj-y += t2s_fmp.o" >> drivers/firmware/Makefile
@@ -388,7 +395,7 @@ grep -qE '^CONFIG_SND_SOC_CS35L41_I2C=y$' .config || { echo "FATAL: SND_SOC_CS35
 cp arch/arm64/boot/Image ../artifacts/Image.tmp
 mv -f ../artifacts/Image.tmp ../artifacts/Image
 gcc -E -nostdinc -undef -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes \\
-  ../kernel/dts/exynos2100-t2s-firstlight-v112.dts | dtc -I dts -O dtb -o ../$DTB -
+  ../kernel/dts/exynos2100-t2s-firstlight-v113.dts | dtc -I dts -O dtb -o ../$DTB -
 IN
 if [ "$ENGINE" = host ]; then
   export HOST_BUILD=1
@@ -412,11 +419,12 @@ echo "--- init"; file artifacts/init 2>/dev/null || ls -l artifacts/init
 echo "--- t2s_usbphy in Image? (expect >=1)"; grep -c "Exynos2100 USB2 PHY" artifacts/Image || true
 echo "--- init v5.0 string embedded in Image? (expect >=1)"; grep -c 'S21+ initramfs init v5.0' artifacts/Image || true
 echo "--- scanout driver in Image? (expect >=1)"; grep -c "scanout driver registered" artifacts/Image || true
-echo "--- panfrost/drm strings in Image? (expect >=1)"; grep -c -E 'panfrost|drm_get|scanout driver registered' Image || true
+echo "--- panfrost/drm strings in Image? (expect >=1)"; grep -c -E 'panfrost|drm_get|scanout driver registered' artifacts/Image || true
 grep -c "t2s_smc" artifacts/Image || true; ls -l artifacts/Image "$DTB"
 strings "$DTB" | grep -q 'maxcpus=1' && { echo "FATAL: maxcpus=1 is still in $DTB (v89 must boot all CPUs)"; exit 1; }
 strings "$DTB" | grep -q 'rsv@880000000' || { echo "FATAL: kexec initrd carve-out rsv@880000000 missing from $DTB"; exit 1; }
-grep -q 'PSCI CPU_OFF returned' Image || { echo "FATAL: cpu_die() park patch missing from Image (dormant safety net for hotplug)"; exit 1; }
+grep -q 'PSCI CPU_OFF returned' artifacts/Image || { echo "FATAL: cpu_die() park patch missing from artifacts/Image (dormant safety net for hotplug)"; exit 1; }
+[ -f bootloader/stub.bin ] || bootloader/build.sh
 python3 bootloader/pack.py "$STOCK" "$OUT" --image artifacts/Image --dtb "$DTB" --delay-ms 3000
 sha256sum artifacts/Image "$DTB" "$OUT"
 ls -l "$STOCK" "$OUT"

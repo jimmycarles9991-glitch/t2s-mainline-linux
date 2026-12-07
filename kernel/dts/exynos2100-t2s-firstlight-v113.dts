@@ -1,0 +1,3156 @@
+// SPDX-License-Identifier: GPL-2.0
+
+/*
+ * Samsung Galaxy S21+ (SM-G996B, board "t2s", Exynos 2100) - FIRST-LIGHT SKELETON (v12)
+ *
+ * Built offline from a live device-tree dump of a running SM-G996B.
+ * Goal: the smallest tree that lets a mainline kernel start and reach an
+ * initramfs, with pstore as the only proven log channel. Nothing else.
+ *
+ * Tags:  [LIVE]  value copied from the live DT / /proc/iomem
+ *        [GUESS] needs verification before trusting it
+ *        [PROBE] measured on the phone by the probe stub (boot-probe.img) and read
+ *                back from pstore on 2026-10-03
+ *
+ * DELIVERY: this DTB is meant to be handed to the kernel by our own boot stub
+ * (payload inside the `boot` partition), NOT through LK/vendor_boot. LK only
+ * ever sees the stock DTB. Because LK does not touch this tree, it carries its
+ * own memory and reservation nodes. If it were ever delivered through LK
+ * instead, drop the memory/el2 nodes (LK injects them) and keep dtb-hw_rev.
+ *
+ * Facts from the probes: panel 1080x2400 (wm), fb0 stride 4320 / 32 bpp,
+ * 2 watchdogs, UFS 3.1 (M-PHY 4.1, UniPro 1.8), DWC3 USB at 0x10e00000.
+ *
+ * [PROBE] Stub entry state: x0 = 0x8b080000 (the DTB LK hands over), x1..x3 = 0;
+ *   CurrentEL = EL1; MMU off, D-cache off, I-cache on, alignment check on
+ *   (SCTLR_EL1 0xc5183a); boot CPU is cpu@0, Cortex-A55 r2p0 (MIDR 0x412fd050,
+ *   MPIDR 0x81000000: affinity 0, MT bit set); CNTFRQ_EL0 = 0; VBAR_EL1 =
+ *   0xe8001000 (LK's vectors); physical address range 40 bit; LK loaded the boot
+ *   kernel section at a different address each boot (0x80190000 and 0x801d8000 seen;
+ *   not a fixed 0x80080000); the stock kernel boots fine from +2 MiB.
+ * [PROBE] DISPLAY (boot-probe3.img, 2026-10-04): the panel is a TE-driven command-mode
+ *   DSI panel (DSIM 0x19ec0000, DECON 0x19f00000, DSC on). LK leaves DECON enabled
+ *   and idle with the HW trigger MASKED (TRIG_CON 0x19f00030 = 0x3071, bit 4), so
+ *   pixels written to the framebuffer are never sent. TE does reach DECON (about
+ *   60 Hz, HW_TE_CNT 0x19f00038). Clearing bit 4 (TRIG_CON 0x3061) makes DECON send
+ *   frames from LK's existing setup, and the screen showed the stub's bars. So the
+ *   framebuffer below IS visible once a boot stub clears that bit and leaves it
+ *   cleared. Scanout is DPP channel 1 (DMA at 0x19cb1000): 1080x2400, base
+ *   0xfa000000. LK uses DECON window 2 (not default_win 13) mapped to channel 1.
+ *   Pixel order: a8r8g8b8 (red drawn as 0xffff0000 came out red).
+ *   Nothing in a mainline kernel may touch the DECON/DSIM/DPP clocks or power,
+ *   or the picture will stop; there is no driver for them here.
+ *
+ * [PROBE] BOOTED ON HARDWARE (2026-10-04, v3.4 monitor): a mainline 7.3.0-rc5 kernel with
+ *   this tree reaches /init with 8 CPUs up, simplefb registered, ramoops registered and the
+ *   dwc3 gadget enumerating (see the v8 note). Nodes not exercised by that boot are unverified.
+ */
+
+/*
+ * v89 changes vs v88 (daily-use build; kexec-safety trade-off reversed):
+ *   - maxcpus=1 REMOVED: all 8 CPUs come up again (v88 boots 1; GDM/desktop
+ *     and general speed want the full SoC). The #86 park patch stays as the
+ *     dormant CPU_OFF safety net for kexec/hotplug.
+ *   - DRM/GPU re-enabled in the kernel config (v84's no-DRM fragment is no
+ *     longer merged): the exynos2100 scanout driver + Panfrost G78 give a
+ *     real /dev/dri so GDM/GNOME (gnome-mali session) can start again.
+ *     v88 (boot-mainline88bl.img) stays as the no-DRM/kexec-safe fallback.
+ *   - keys (power over ACPM, volume debounce) and the DSIM-DCS backlight
+ *     from v88 are unchanged. The scanout driver never touches DSIM.
+ */
+
+/*
+ * v88 changes vs v87 (keys + brightness; display path unchanged):
+ *   - power key: t2s,s2mps23-keys child of acpm_ipc. The side button is
+ *     S2MPS23 PWRON (STATUS1 0x0e bit0, ACPM ch2 type1), NOT a GPIO - the
+ *     XNU port (s21xnu patch 0125) reads it the same way and it works
+ *     there. Polls at 50 ms, reports KEY_POWER (t2s_s2mps23_keys.c).
+ *   - volume keys: unchanged wiring (gpa0-3/4 polled), + debounce-interval
+ *     = <15> (stock value). No wakeup-source: gpio-keys-polled rejects it.
+ *   - panel brightness: t2s,s6e3fab-backlight at DSIM 0x19ec0000. AMOLED
+ *     brightness is DCS 0x51 to the DDIC, not PWM (vendor s6e3fab_set_light).
+ *     The driver touches only DSIM command registers and refuses video mode.
+ *     /sys/class/backlight/s6e3fab-bl/brightness, 0..255.
+ *   - everything else (maxcpus=1, kexec carve-outs, no-DRM simplefb) as v87.
+ */
+
+/*
+ * v14 changes vs v13:
+ *   - usb2_phy@10c00000 (samsung,exynos2100-usb2-phy, driver t2s_usbphy.c): the kernel port of init.c phy_full(). dwc3 now
+ *     owns the PHY (phys/phy-names), so the userspace "boot setup" PHY step in init.c must be REMOVED (it would drop the link
+ *     a second time). The watchdog stop in init.c stays.
+ *   - hall sensors as polled EV_SW switches: hall = gpa3-6 (SW_LID), certify_hall = gpa0-2 (SW_MACHINE_COVER). Stock used
+ *     custom event codes 0x15/0x1b that mainline cannot carry, and gpios flag 0x01 (= active low). Both [GUESS] until tested.
+ *   - volume keys unchanged (stock gpios flag 0x0f has the active-low bit set).
+ */
+
+/*
+ * v13 changes vs v12 (the "easy stuff", all 7.3-rc5 + patches/0001..0002):
+ *   - watchdogs cl0/cl2 (samsung,exynos2100-wdt) on a "syscon" PMU node; the userspace init still stops them first.
+ *   - syscon-reboot (PMU 0x3c00, trigger 0x2) and syscon-poweroff (PMU 0x30c, clear bit 8): both values copied from the live
+ *     exynos-reboot node, the poweroff semantics are [GUESS]. PSCI SYSTEM_RESET/OFF stay as fall-backs.
+ *   - pinctrl0..7 (all eight controllers, every bank, taken from the live DT) with only the pin groups that are used here.
+ *   - volume keys as gpio-keys-polled on gpa0-3 / gpa0-4 (input, no EINT needed). Active level is [GUESS], see ./keytest.sh.
+ *   - debug UART0 (0x10540000, gpg0-2/3, USI v2, 256-byte FIFO) as google,gs101-uart like exynos2200.
+ *   - clocks are FIXED stand-ins (bootloader-left rates) because there is no CMU driver; clk_ignore_unused is still on.
+ * NOT done: CMU, USI/I2C/SPI, RTC/PMIC (see the notes at the bottom).
+ */
+
+/*
+ * v9 changes vs v8: console=ttyGS0 was tried on 2026-10-04 and REMOVED again. Live kernel lines did reach the
+ * port, but they interleave with the monitor's own output on the same tty (garbled lines), the gadget console
+ * (the "dwc3: request was not queued to ep1in" message at the boot-time reconnect also appears without the
+ * console, so it is unrelated and harmless). The kernel log is read through the monitor's 'l' command instead (init.c v3.6). ramoops is
+ * still the panic channel.
+ */
+
+/*
+ * v8 changes vs v7: usb@10e00000 (generic snps,dwc3, peripheral, high-speed, no PHY driver) so g_serial
+ * can enumerate on the bootloader-initialised core.
+ * [PROBE] 2026-10-04: WORKS. g_serial enumerates on the PC (0525:a4a7, CDC ACM); UDC state is
+ *   "configured"; DWC3 reports high speed, link state U0, DCTL.RUN_STOP set. The dwc3 interrupt
+ *   fires (/proc/interrupts: "GICv3 384 Level dwc3", i.e. hwirq 384 = SPI 352 + 32, so the DT value
+ *   is right). There is still no PHY driver in the DT. init.c (v3.4) runs a userspace port of the
+ *   Samsung phy-exynos-usb3p1 enable sequence through /dev/mem once at boot ("boot setup" page:
+ *   PMU 0x15860000+0x72c isolation release, q-channel, PHY POR, UTMI/HSP, VBUS-valid force, SIDDQ
+ *   off). Whether the bootloader's PHY state alone would be enough is untested. The PC sees the
+ *   gadget connect, drop and reconnect once at boot, which is that sequence's POR. Re-running it
+ *   (monitor 'p') drops the link again, so do not run it.
+ * [PROBE] Watchdogs: after the boot setup the enable bits in WTCON of both blocks are clear and
+ *   WTCNT0/1 stay at 0x00008000 across re-reads, so they are stopped and no longer reset the phone.
+ * [PROBE] MMIO caution: multi-word reads past a mapped register can bus-fault. An async SError
+ *   panics the whole kernel (seen reading 4 words at 0x10e0c200), so read unknown addresses 1 word
+ *   at a time.
+ */
+
+/*
+ * v7 changes vs v6: bootargs gain clk_ignore_unused pd_ignore_unused (nothing
+ * may gate the display clocks/power), ramoops gains a console zone.
+ * The bootloader-armed watchdogs are NOT handled: expect a reset some time
+ * after the kernel starts, and photograph the screen / read pstore after.
+ */
+
+/*
+ * v11 = v10b with the notes brought up to date; the memory map and reservations are unchanged from v10b.
+ * The map was generated from iomem.txt (every "System RAM" range, every "reserved" child merged, all no-map),
+ * with names matched from live.dts where a static node exists. The holes between banks (hypervisor / S2MPU
+ * protected: el3mon, el2_earlymem, secure firmware) are NOT in the map; do not add them.
+ * [PROBE] 2026-10-04, init v3.8 'm' memtest on hardware, all 8 GB mapped: kernel reports 5294484K usable of
+ *   8204864K; 2 passes x 4928 MiB (1,261,568 pages each, ~3.5 GiB of them in the two high banks) written with an
+ *   address-derived pattern, read back, inverted and re-read: 0 mismatches, no SError, no reset. The low banks
+ *   (0xc1400000..0xffffffff) were tested on their own first (1376 MiB, 0 mismatches). Untested: only the pages
+ *   the allocator never handed out (a few tens of MiB at 0xfb400000-0xfeeeffff).
+ * Not a proof for anything but CPU access: DMA masters (UFS, USB, display, ...) are a separate question because
+ *   the S2MPU, not the CPU's stage 2, filters them.
+ */
+/dts-v1/;
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/soc/samsung,exynos-usi.h>
+
+/* Debug UART functional clock. [GUESS] 200 MHz: run ./uartclk.sh on the phone, it reads the bootloader's UBRDIV/UFRACVAL and prints the real value. */
+#define T2S_UART_CLK_HZ		200000000
+
+/* v19: HSI2C input clock (ipclk). [GUESS] 200 MHz. The mainline driver programs div = clk/(16*400k) - 1, so a wrong value only
+ * changes SCL speed. To measure: on the phone read TIMING_FS3 (+0x68) of an I2C block the bootloader used, e.g. hsi2c1
+ * (0x10560068): clk ~ ((reg>>16 & 0xff) + 1) * 16 * 400000. */
+#define T2S_I2C_CLK_HZ		200000000
+
+/ {
+	model = "Samsung Galaxy S21+ (SM-G996B)";
+	compatible = "samsung,t2s", "samsung,exynos2100";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	/* [LIVE] present in the stock DTB; Samsung LK selects a DTB by this
+	 * revision range. Harmless in mainline. */
+	dtb-hw_rev = <0x00>;
+	dtb-hw_rev_end = <0xff>;
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* No debug UART is assumed. The screen works only if the boot stub left
+		 * DECON's trigger unmasked (see header); pstore is the other log channel. */
+		/* v89: all CPUs (v87's maxcpus=1 was a kexec-only workaround; the park
+		 * patch in arch/arm64/kernel/smp.c is the dormant hotplug safety net),
+		 * quiet console so the boot is not buried in systemd/udev debug spam (#85). */
+		bootargs = "console=tty0 loglevel=4 panic=0 oops=panic clk_ignore_unused pd_ignore_unused abox_tplg.defer=1 systemd.mask=alsa-restore.service systemd.mask=alsa-state.service firmware_class.path=/usr/lib/firmware log_buf_len=4M";
+
+		/* [LIVE] bootloader framebuffer address from cmdline s3cfb.bootloaderfb */
+		framebuffer0: framebuffer@fa000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfa000000 0x0 0x00a00000>;
+			/* [LIVE] wm size 1080x2400; /sys/class/graphics/fb0 reports
+			 * 32 bpp, stride 4320, virtual 1080x4800 (double buffered).
+			 * 1080*2400*4 = 0x9e3400, inside the 0xa00000 window above.
+			 * [PROBE] pixel order a8r8g8b8: confirmed on screen (red 0xffff0000
+			 * displayed as red). The earlier a8b8g8r8 guess (TWRP's ABGR_8888) was wrong.
+			 * [PROBE] DPP1 reads this buffer: base 0xfa000000, 1080x2400. */
+			width = <1080>;
+			height = <2400>;
+			stride = <4320>;
+			format = "a8r8g8b8";
+		};
+	};
+
+
+	/*
+	 * [LIVE] DRAM: 8 GB in 7 banks (iomem "System RAM"). The first node is the bank the earlier versions used;
+	 * the other six follow the generated list below. Bank starts: 0x80000000, 0xc1400000, 0xe1300000, 0xefe60000,
+	 * 0xf0010000 (all < 4 GiB) and 0x880000000, 0x89a800000 (high). LK also adds an empty memory@c0000000
+	 * placeholder in the stock tree; it is not carried over.
+	 * [LIVE] The framebuffer at 0xfa000000 is plain System RAM in iomem, so it has its own no-map reservation (fb@fa000000).
+	 * [PROBE] LK's exception vectors (0xe8001000) sit inside the reserved range 0xe5800000-0xecffffff.
+	 * [PROBE] Booting with this map works (see header).
+	 */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x38a00000>;
+	};
+
+	/* [LIVE] iomem System RAM 0xc1400000-0xdfffffff (low bank) */
+	memory@c1400000 {
+		device_type = "memory";
+		reg = <0x0 0xc1400000 0x0 0x1ec00000>;
+	};
+	/* [LIVE] iomem System RAM 0xe1300000-0xeeffffff (low bank) */
+	memory@e1300000 {
+		device_type = "memory";
+		reg = <0x0 0xe1300000 0x0 0x0dd00000>;
+	};
+	/* [LIVE] iomem System RAM 0xefe60000-0xefffffff (low bank) */
+	memory@efe60000 {
+		device_type = "memory";
+		reg = <0x0 0xefe60000 0x0 0x001a0000>;
+	};
+	/* [LIVE] iomem System RAM 0xf0010000-0xffffffff (low bank) */
+	memory@f0010000 {
+		device_type = "memory";
+		reg = <0x0 0xf0010000 0x0 0x0fff0000>;
+	};
+	/* [LIVE] iomem System RAM 0x880000000-0x899ffffff (high bank) */
+	memory@880000000 {
+		device_type = "memory";
+		reg = <0x8 0x80000000 0x0 0x1a000000>;
+	};
+	/* [LIVE] iomem System RAM 0x89a800000-0x9ffffffff (high bank) */
+	memory@89a800000 {
+		device_type = "memory";
+		reg = <0x8 0x9a800000 0x1 0x65800000>;
+	};
+
+	
+    /* Temporary ABOX clock providers.
+     * These satisfy the existing ABOX driver's mandatory clock lookups.
+     * Real Exynos2100 CMU-AUD support comes later. */
+    abox_clk_cpu: abox-clock-cpu {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <1000000000>;
+    };
+
+    abox_clk_dmic: abox-clock-dmic {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <24576000>;
+    };
+
+    abox_clk_cnt: abox-clock-cnt {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <24576000>;
+    };
+
+    abox_clk_pll: abox-clock-pll {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <983040000>;
+    };
+
+    abox_clk_pll1: abox-clock-pll1 {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <491520000>;
+    };
+
+    abox_clk_audif: abox-clock-audif {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <24576000>;
+    };
+
+    abox_clk_bus: abox-clock-bus {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <200000000>;
+    };
+
+    /* v109 A/B: pcmc stand-ins only (pool stays in v106 skipped state) */
+    abox_clk_cp_pcmc: abox-clock-cp-pcmc {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <49152000>;
+    };
+
+    abox_clk_aud_pcmc: abox-clock-aud-pcmc {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <49152000>;
+    };
+
+reserved-memory {
+
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* v87: kexec payload/initrd carve-outs. boot-mainline40kx.img reserved
+		 * these; v32 reclaimed them and the kexec initrd at 0x880000000 could
+		 * be overwritten by the running kernel. Keep them no-map so kexec to
+		 * the UEFI/Windows payload is reliable again. abox_rmem starts at
+		 * 0x88d800000, immediately after the first range. */
+		/* v106: stock pool for the compressed RDMA1 buffer. */
+		abox_rdma_compr_pool: abox-rdma-compr {
+			compatible = "exynos,abox_rdma_compr_buffer";
+			size = <0x50000>;
+			alloc-ranges = <0x0 0xc0000000 0x20000000>;
+			shared-dma-pool;
+		};
+
+		rsv@880000000 {
+			reg = <0x8 0x80000000 0x0 0xd800000>;
+			no-map;
+		};
+		rsv@890000000 {
+			reg = <0x8 0x90000000 0x0 0xa000000>;
+			no-map;
+		};
+
+		/* Vendor Calliope DRAM firmware region: 40 MiB (ABOX firmware, referenced by &abox via memory-region). */
+		abox_rmem: abox-rmem@88d800000 {
+			reg = <0x8 0x8d800000 0x0 0x02800000>;
+			no-map;
+		};
+
+		/* [LIVE] first bank (0x80000000-0xb89fffff): static carve-outs; the generated ranges for the other banks follow */
+		ram_base@80000000 {
+			reg = <0x0 0x80000000 0x0 0x1000>;
+			no-map;
+		};
+		kaslr@80001000 {
+			reg = <0x0 0x80001000 0x0 0x1000>;
+			no-map;
+		};
+		/* Crash-log channel. [LIVE] identical to the stock DTB's node: Android
+		 * parses this region as one dmesg-type record (record-size) followed
+		 * by pmsg. Keeping the same layout means anything written here as a
+		 * dmesg record should appear in Android as
+		 * /sys/fs/pstore/dmesg-ramoops-0 after the next boot (UNPROVEN).
+		 * v7: console-size added (pmsg shrunk to fit the same 0x40000) so the
+		 * mainline printk log survives a watchdog reset. Zone order is dmesg,
+		 * console, pmsg; Android's stock layout will see the console zone as
+		 * its pmsg, so read BOTH pmsg-ramoops-0 and console-ramoops-0. UNPROVEN. */
+		ramoops@8f000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x8f000000 0x0 0x40000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x10000>;
+			pmsg-size = <0x10000>;
+                        max-reason = <2>;
+		};
+		ect_binary@90000000 {
+			reg = <0x0 0x90000000 0x0 0x3a000>;
+			no-map;
+		};
+		/* #72: sec_debug_next (16 MiB), secure_camera_heap (56.7 MiB) and all
+		 * the "generated from iomem" ranges below are RECLAIMED for RAM now
+		 * that #71 proved the freezes were audio bring-up, not the memory
+		 * map. Also gone: seclog_mem, camera_rmem, all vendor log_* buffers,
+		 * the "no static live node" ranges, cp_rmem/cp_rmem1 and the other
+		 * CP/modem ranges (modem unused), sec_rdx_bootdev, rsv_99bc/99cbff.
+		 * KEPT: el2_code + s2mpu_table (stock EL2 runtime may still execute),
+		 * abox-rmem + abox-slog (audio, re-enable later), ramoops, fb
+		 * scanout, ufs/wifi DMA pools, kaslr, ram_base, ect, el2_earlymem
+		 * (1.42 GiB, stock hypervisor early memory - last big block, test
+		 * reclaiming it in a later build). */
+		/* #73: el2_earlymem RECLAIM test FAILED - #73 froze at the framebuffer
+		 * render exactly like #68: the stock EL2/hypervisor firmware is still
+		 * resident and owns this range. KEPT RESERVED permanently (unless we
+		 * ever take over EL2 ourselves). */
+		/* iomem also shows reserved blocks at 84080000 (ramdisk the bootloader
+		 * loaded), 87fff000 (still unidentified) and 8b080000-8b11dfff.
+		 * [PROBE] 8b080000 is the DTB LK passes in x0 (the stock DTB), so it is
+		 * not part of this tree. Keep the boot stub's own images away from all
+		 * three until the kernel no longer needs them. */
+
+		/* el2_code and s2mpu_table: the stock hypervisor's code page and
+		 * S2MPU translation tables are still live after the mainline kernel
+		 * takes over (iomem: reserved 0xc1400000-0xc15fffff / 0xc1800000-0xc1ffffff). */
+		rsv_c1400000: rsv@c1400000 {
+			reg = <0x0 0xc1400000 0x0 0x00200000>;
+			no-map;
+		};
+		rsv_c1800000: rsv@c1800000 {
+			reg = <0x0 0xc1800000 0x0 0x00800000>;
+			no-map;
+		};
+		/* abox silent log (vendor abox-slog: 0x2800000 @ 0x89a800000). No compatible on purpose:
+		 * abox_dbg.c's RESERVEDMEM_OF_DECLARE has the wrong ops type. Resolved via memory-region. */
+		abox_slog: abox-slog@89a800000 {
+			reg = <0x8 0x9a800000 0x0 0x02800000>;
+			no-map;
+		};
+		/* [LIVE] iomem reserved 0x9a4a39000-0x9ffffffff: el2_earlymem */
+		rsv_9a4a39000: rsv@9a4a39000 {
+			reg = <0x9 0xa4a39000 0x0 0x5b5c7000>;
+			no-map;
+		};
+		/* [LIVE] framebuffer scanned out by DPP1: plain System RAM in iomem (inside bank 0xf0010000), so it
+		 * needs a no-map reservation. 0x2000000 = two 16 MiB slots (dma-coherent pool rounds each 10.4 MB frame up to order 12). */
+		fb_scanout: fb@fa000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xfa000000 0x0 0x04000000>;
+			no-map;
+		};
+		/* v12: 1 MiB scratch for the UFS DMA test (init 'd' command). no-map => the kernel never touches it, /dev/mem maps it
+		 * uncached. 0xa8000000 is plain System RAM in iomem (memtest hit all of its 64 MiB window). */
+		ufs_dma: ufs-dma@a8000000 {
+			reg = <0x0 0xa8000000 0x0 0x00100000>;
+			no-map;
+		};
+	wifi_dma: wifi-dma@92400000 {
+
+		compatible = "restricted-dma-pool";
+
+		reg = <0x0 0x92400000 0x0 0x1000000>;
+
+	};
+	};
+
+	cpus {
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		/* [LIVE] MPIDR is one core per Aff1 value: 0x000 ... 0x700
+		 * [PROBE] boot CPU is cpu@0: Cortex-A55 r2p0, MPIDR 0x81000000 (bit 24 is
+		 * MT; Linux matches on the affinity bits only). */
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x000>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <260>;
+		};
+		cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x100>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <260>;
+		};
+		cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x200>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <260>;
+		};
+		cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x300>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <260>;
+		};
+		cpu@400 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a78";
+			reg = <0x0 0x400>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <880>;
+		};
+		cpu@500 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a78";
+			reg = <0x0 0x500>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <880>;
+		};
+		cpu@600 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a78";
+			reg = <0x0 0x600>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <880>;
+		};
+		cpu@700 {
+			device_type = "cpu";
+			compatible = "arm,cortex-x1";
+			reg = <0x0 0x700>;
+			enable-method = "psci";
+			capacity-dmips-mhz = <997>;
+		};
+	};
+
+	/* [LIVE] PSCI over hvc. The bootloader log shows the bootloader (Samsung
+	 * LK) loads the H-Arx hypervisor at ~2.3 s and prints "Change PSCI method
+	 * to HVC" at ~13.3 s, i.e. LK patches the DT it hands to the kernel. So
+	 * H-Arx is already running at kernel entry and hvc is correct. */
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "hvc";
+	};
+
+	/* [LIVE] GICv3. The gicd/gicc at 0x18cf1000 in /proc/iomem is the audio
+	 * subsystem's GIC, not this one. The 2 MB redistributor window for 8 CPUs
+	 * implies 256 KB each, i.e. a GICv4-capable block. */
+	gic: interrupt-controller@10200000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0x0 0x10200000 0x0 0x10000>,	/* GICD */
+		      <0x0 0x10240000 0x0 0x200000>;	/* GICR */
+		interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	/* [LIVE] CNTFRQ_EL0 is not trustworthy on this SoC; the downstream DT
+	 * forces 26 MHz (and also sets the Samsung-only property
+	 * "use-physical-timer", which upstream does not have). The running Android
+	 * kernel takes its timer tick on GIC INTID 27 (PPI 11, the virtual timer),
+	 * so the mainline default (virtual timer at EL1) should work.
+	 * [PROBE] CNTFRQ_EL0 reads 0 at kernel entry, so clock-frequency below is
+	 * required, not optional. CNTVCT was 0x14e264ff at stub entry = 13.5 s at
+	 * 26 MHz, which matches LK's 'Change PSCI method to HVC' time of ~13.3 s. */
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>;
+		clock-frequency = <26000000>;
+	};
+
+
+	/* [LIVE] reg/irq from the dump, [GUESS] everything else. No glue driver and no PHY driver:
+	 * the core is used exactly as the bootloader left it (GSNPSID reads 0x3331313x, so clocks and
+	 * power are on). Core soft-reset by dwc3 may or may not keep the PHY alive. */
+	usb@10e00000 {
+		compatible = "snps,dwc3";
+		reg = <0x0 0x10e00000 0x0 0x10000>;
+		interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
+		dr_mode = "peripheral";
+		maximum-speed = "high-speed";
+		phys = <&usb2_phy>;
+		phy-names = "usb2-phy";
+		phy_type = "utmi_wide";
+		snps,dis_u2_susphy_quirk;
+		snps,dis_u3_susphy_quirk;
+		snps,dis-u1-u2-quirk;
+	};
+
+
+	/* ---------------------------------------------------------------------------------------------
+	 * v13: fixed stand-in clocks. No CMU driver exists for the Exynos 2100, the bootloader left these
+	 * running, so consumers only need a number. 26 MHz is the arch-timer/OSC rate. [GUESS] for the
+	 * rest, see T2S_UART_CLK_HZ.
+	 * --------------------------------------------------------------------------------------------- */
+	clk_osc: clock-osc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "oscclk";
+	};
+
+	clk_uart0: clock-uart0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <T2S_UART_CLK_HZ>;
+		clock-output-names = "uart0_baud";
+	};
+
+	/* v19: stand-in for the peric0 I2C/USI clocks (no CMU driver; bootloader left them running). */
+	clk_hsi2c: clock-hsi2c {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <T2S_I2C_CLK_HZ>;
+		clock-output-names = "hsi2c_ipclk";
+	};
+
+	/* Bootloader-left Exynos2100 peripheral clock; there is not yet a CMU driver. */
+	clk_spi7: clock-spi7 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <400000000>;
+		clock-output-names = "spi7";
+	};
+
+	/* v23: audio SysMMU, bound by mainline exynos-iommu (VM register layout).
+	 * [LIVE] reg and IRQ 27 from the vendor sysmmu@18D50000 node. The vendor secure IRQ 28 and the
+	 * sysmmu,* properties are not used by mainline. The driver insists on one clock, so clk_osc is a
+	 * stand-in (the bootloader left the AUD domain running). */
+	sysmmu_aud: iommu@18d50000 {
+		status = "okay";
+		compatible = "samsung,exynos-sysmmu";
+		reg = <0x0 0x18d50000 0x0 0x9000>;
+		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk_osc>;
+		clock-names = "sysmmu";
+		#iommu-cells = <0>;
+	};
+
+	aliases {
+		serial0 = &uart0;
+		pinctrl0 = &pinctrl_alive;
+		pinctrl1 = &pinctrl_cmgp;
+		pinctrl2 = &pinctrl_cmgpeint;
+		pinctrl3 = &pinctrl_hsi1;
+		pinctrl4 = &pinctrl_peric0;
+		pinctrl5 = &pinctrl_peric1;
+		pinctrl6 = &pinctrl_peric2;
+		pinctrl7 = &pinctrl_vts;
+		spi7 = &spi7;
+	};
+
+	/* [LIVE] PMU block. Only a syscon: the watchdog and the reboot/poweroff nodes use its regmap. */
+	sysreg_hsi1_ufs: syscon@11020000 {
+		compatible = "samsung,exynos2100-sysreg-hsi1", "syscon";
+		reg = <0x0 0x11020000 0x0 0x1000>;
+	};
+
+	ufs: ufs@13100000 {
+		compatible = "samsung,exynos2100-ufs";
+
+		/*
+		 * Order is the vendor DT order. The driver looks regions up by name,
+		 * so THIS table is the single place the mapping lives.
+		 * VERIFY: names 2..5 follow the vendor ufs_region_names[] order
+		 * (reg_unipro, reg_ufsp, reg_phy, reg_cport) which assumes the vendor
+		 * struct exynos_ufs declares its reg_* members in that order.
+		 */
+		reg = <0x0 0x13100000 0x0 0x200>,	/* std UFSHCI   (index 0, mapped by ufshcd) */
+		      <0x0 0x13101100 0x0 0x200>,	/* hci (vendor-specific) */
+		      <0x0 0x13180000 0x0 0x8000>,	/* unipro */
+		      <0x0 0x132a0000 0x0 0x100>,	/* ufsp */
+		      <0x0 0x13104000 0x0 0x4000>,	/* pma / phy */
+		      <0x0 0x13108000 0x0 0x804>;	/* cport */
+		reg-names = "std", "hci", "unipro", "ufsp", "pma", "cport";
+
+		interrupts = <0 270 4>;		/* vendor: SPI 0x10e, level high */
+		/* dma-coherent; (test: force uncached descriptors) */
+
+		samsung,pmu-phandle = <&pmu_system_controller>;
+		samsung,sysreg-phandle = <&sysreg_hsi1_ufs>;
+
+		ufs,pmd-attr-lane = /bits/ 8 <2>;
+		ufs,pmd-attr-gear = /bits/ 8 <4>;
+		evt-ver = /bits/ 8 <1>;
+
+		/* ASSUMPTION / UNKNOWN: real unipro mclk rate. The vendor reads it from the
+		 * clock tree (clock IDs 0x436/0x438 on the 0x1a330000 controller), which the
+		 * v25 DTS does not expose. Replace with the real value. */
+		samsung,unipro-mclk-hz = <0>;
+
+		/* ASSUMPTION: defaults if omitted are board = BRD_UNIV, tbl = 0 */
+		/* samsung,cal-board = <16>; */
+
+		phy-tcxo-con {
+			offset = <0x3e10>;
+			mask = <0x8>;
+			val = <0x1>;
+		};
+
+		ufs-phy-iso {
+			offset = <0x728>;
+			mask = <0x1>;
+			val = <0x1>;
+		};
+
+		ufs-iocc {
+			offset = <0x700>;
+			mask = <0x300000>;
+			val = <0x300000>;
+		};
+	};
+
+	pmu_system_controller: system-controller@15860000 {
+		compatible = "samsung,exynos2100-pmu", "syscon";
+		reg = <0x0 0x15860000 0x0 0x10000>;
+	};
+
+	/* [LIVE] vendor "exynos-pmu" node: compatible/reg-names/reg from live.dts, syscon resolved in this tree */
+	exynos_pmu_if: pmu-if@15860000 {
+		compatible = "samsung,exynos-pmu";
+		reg = <0x0 0x15860000 0x0 0x10000>;
+		reg-names = "pmu_alive";
+		samsung,syscon-phandle = <&pmu_system_controller>;
+	};
+
+	/* [LIVE] watchdog_cl0 = "exynos2100-v1-wdt" (cluster 0), watchdog_cl1 = "exynos2100-v2-wdt" (PMU cluster 2). Both are
+	 * armed by the bootloader; init v3.4+ stops them through /dev/mem, then this driver keeps them off (nobody opens /dev/watchdog).
+	 * [GUESS] clock = 26 MHz, only changes the timeout arithmetic. */
+	watchdog@10050000 {
+		compatible = "samsung,exynos2100-wdt";
+		reg = <0x0 0x10050000 0x0 0x100>;
+		interrupts = <GIC_SPI 941 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk_osc>, <&clk_osc>;
+		clock-names = "watchdog", "watchdog_src";
+		samsung,syscon-phandle = <&pmu_system_controller>;
+		samsung,cluster-index = <0>;
+		timeout-sec = <30>;
+	};
+
+	watchdog@10060000 {
+		compatible = "samsung,exynos2100-wdt";
+		reg = <0x0 0x10060000 0x0 0x100>;
+		interrupts = <GIC_SPI 942 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk_osc>, <&clk_osc>;
+		clock-names = "watchdog", "watchdog_src";
+		samsung,syscon-phandle = <&pmu_system_controller>;
+		samsung,cluster-index = <2>;
+		timeout-sec = <30>;
+	};
+
+	/* [LIVE] exynos-reboot node: reboot-offset 0x3c00, reboot-trigger 0x2; shutdown-offset 0x30c, shutdown-trigger 0x100.
+	 * Reboot is the vendor's SWRESET write. Poweroff semantic is [GUESS] (PS_HOLD bit 8 cleared, like every other Exynos);
+	 * with a charger attached the phone will probably come straight back up. Test with ./powertest.sh. */
+	reboot {
+		compatible = "syscon-reboot";
+		regmap = <&pmu_system_controller>;
+		offset = <0x3c00>;
+		mask = <0x2>;
+		value = <0x2>;
+		priority = <192>;
+	};
+
+	/* v18: ACPM-aware power-off (PMIC off-seq + ACPM STOP + PS_HOLD). type 1 = S2MPS23 PMIC slave, chan 0 = master PMIC. */
+	poweroff {
+		compatible = "samsung,t2s-poweroff";
+		samsung,syscon-phandle = <&pmu_system_controller>;
+		samsung,acpm-ipc = <&acpm_ipc>;
+		acpm-channel = <2>;
+		pmic-type = <1>;
+		pmic-chan = <0>;
+		shutdown-offset = <0x30c>;
+		shutdown-trigger = <0x100>;
+	};
+
+	/* Volume keys, [LIVE] gpa0-3 = KEY_VOLUMEUP, gpa0-4 = KEY_VOLUMEDOWN (stock used them as EINT/wakeup; the power key is on
+	 * the s2mps23 PMIC behind ACPM and is not reachable yet). Polled, so no EINT is required. Pins are inputs without pull.
+	 * [GUESS] active low (pressed = 0). If /dev/input/event* reports a key as permanently held, flip GPIO_ACTIVE_LOW. */
+	gpio-keys-polled {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+		pinctrl-0 = <&key_volup &key_voldown>;
+		pinctrl-names = "default";
+
+		button-volup {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;	/* [LIVE] stock value */
+			gpios = <&gpa0 3 GPIO_ACTIVE_LOW>;
+		};
+
+		button-voldown {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;	/* [LIVE] stock value */
+			gpios = <&gpa0 4 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* [LIVE] debug UART, USI v2, 256-byte FIFO, 115200 8N1 from the bootloader. The USI is already in UART mode, so no USI node.
+	 * The baud divisor is computed from clk_uart0: run ./uartclk.sh to put the real rate into T2S_UART_CLK_HZ. */
+	uart0: serial@10540000 {
+		compatible = "samsung,exynos2100-uart", "google,gs101-uart";
+		reg = <0x0 0x10540000 0x0 0x100>;
+		reg-io-width = <4>;
+		interrupts = <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk_uart0>, <&clk_uart0>;
+		clock-names = "uart", "clk_uart_baud0";
+		pinctrl-0 = <&uart0_bus>;
+		pinctrl-names = "default";
+		samsung,uart-fifosize = <256>;
+	};
+
+
+	/* [LIVE] reg from the dump (phy ctl block, 0x60 bytes used); isolation bit in PMU 0x72c. Driver: t2s_usbphy.c */
+	usb2_phy: phy@10c00000 {
+		compatible = "samsung,exynos2100-usb2-phy";
+		reg = <0x0 0x10c00000 0x0 0x100>;
+		#phy-cells = <0>;
+		samsung,pmu-syscon = <&pmu_system_controller>;
+	};
+
+	/* Hall sensors, [LIVE] stock hall_ic: hall = gpa3-6, certify_hall = gpa0-2, gpios flag 0x01 (active low), both EINT-muxed.
+	 * Mainline gpio-keys cannot carry the vendor event codes 0x15/0x1b, so use the closest standard switches. [GUESS] levels. */
+	gpio-keys-polled-hall {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+		pinctrl-0 = <&hall_pin &certify_hall_pin>;
+		pinctrl-names = "default";
+
+		switch-hall {
+			label = "Hall (cover)";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			gpios = <&gpa3 6 GPIO_ACTIVE_LOW>;
+		};
+
+		switch-certify-hall {
+			label = "Certify hall";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_MACHINE_COVER>;
+			gpios = <&gpa0 2 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* v88: panel brightness. [LIVE] DSIM at 0x19ec0000 (first reg window
+	 * 0x300). The AMOLED DDIC takes brightness as DCS 0x51 (vendor
+	 * s6e3fab_set_light); the driver programs only DSIM command registers
+	 * (PKT_GO_EN/PKTHDR/FIFO status) and never clocks/DECON/PLL. LK owns
+	 * panel init and leaves 0x53 BCTRL on + level 0xff. */
+	panel_backlight: backlight@19ec0000 {
+		compatible = "t2s,s6e3fab-backlight";
+		reg = <0x0 0x19ec0000 0x0 0x300>;	/* root: #cells = 2/2 */
+		status = "okay";
+	};
+
+	/* pin-controller 0, [LIVE] */
+	pinctrl_alive: pinctrl@15850000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x15850000 0x0 0x1000>;
+
+		gpq0: gpq0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpq1: gpq1-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpq2: gpq2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpb5: gpb5-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		/* v113: S2MPB02 flash-mode select pin (stock: flash1-gpio = gpb5-3) */
+		flash_gpio: flash-gpio {
+			samsung,pins = "gpb5-3";
+			samsung,pin-pud-pdn = <0x00>;
+			samsung,pin-function = <0x01>;
+			samsung,pin-drv = <0x00>;
+			samsung,pin-pud = <0x00>;
+			samsung,pin-con-pdn = <0x03>;
+		};
+	};
+
+	/* pin-controller 1, [LIVE] */
+	pinctrl_cmgp: pinctrl@14e30000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x14e30000 0x0 0x1000>;
+
+		wakeup-interrupt-controller {
+			compatible = "samsung,exynos-cmgp-wakeup-eint";
+		};
+
+		gpm0: gpm0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		/* v113: hsi2c@14f00000 (S2MPB02 sub-PMIC bus), stock hsi2c38-bus */
+		hsi2c38_bus: hsi2c38-bus {
+			samsung,pins = "gpm0-0", "gpm0-1";
+			samsung,pin-pud-pdn = <0x00>;
+			samsung,pin-function = <0x02>;
+			samsung,pin-drv = <0x00>;
+			samsung,pin-pud = <0x00>;
+			samsung,pin-con-pdn = <0x03>;
+		};
+
+		gpm1: gpm1-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm2: gpm2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm3: gpm3-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm4: gpm4-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm5: gpm5-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm6: gpm6-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm7: gpm7-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm8: gpm8-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm9: gpm9-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm10: gpm10-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm11: gpm11-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm12: gpm12-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm13: gpm13-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm14: gpm14-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm15: gpm15-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm16: gpm16-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm17: gpm17-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm18: gpm18-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 75 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		gpm19: gpm19-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm20: gpm20-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm21: gpm21-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm22: gpm22-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm23: gpm23-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm24: gpm24-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpm25: gpm25-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+	};
+
+	/* pin-controller 2, [LIVE] */
+	pinctrl_cmgpeint: pinctrl@14ec0000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x14ec0000 0x0 0x1000>;
+		interrupts = <
+		        GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 52 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 53 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 54 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 71 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 75 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 76 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 77 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 78 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 79 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 80 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 81 IRQ_TYPE_LEVEL_HIGH
+		        GIC_SPI 82 IRQ_TYPE_LEVEL_HIGH
+		>;
+
+
+        wakeup-interrupt-controller {
+                compatible = "samsung,exynos-cmgp-wakeup-eint";
+        };
+
+		gpa0: gpa0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+    gpa1: gpa1-gpio-bank {
+        gpio-controller;
+        #gpio-cells = <2>;
+        interrupt-controller;
+        #interrupt-cells = <3>;
+        interrupt-parent = <&gic>;
+        interrupts = <
+            GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH
+            GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH
+        >;
+    };
+
+		gpa2: gpa2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpa3: gpa3-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		gpa4: gpa4-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+
+tsp_attn_irq: tsp-attn-irq {
+                        samsung,pins = "gpa1-0";
+                        samsung,pin-function = <0xf>;
+                        samsung,pin-pud = <0>;
+                };
+
+                tsp_attn_input: tsp-attn-input {
+                        samsung,pins = "gpa1-0";
+                        samsung,pin-function = <0>;
+                        samsung,pin-pud = <1>;
+                };
+
+		key_volup: key-volup-pins {
+			samsung,pins = "gpa0-3";
+			samsung,pin-function = <0>;	/* input; stock used 0xf = EINT */
+			samsung,pin-pud = <0>;
+			samsung,pin-drv = <3>;
+		};
+
+		key_voldown: key-voldown-pins {
+			samsung,pins = "gpa0-4";
+			samsung,pin-function = <0>;
+			samsung,pin-pud = <0>;
+			samsung,pin-drv = <3>;
+		};
+
+		hall_pin: hall-pins {
+			samsung,pins = "gpa3-6";
+			samsung,pin-function = <0>;	/* input; stock used 0xf = EINT */
+			samsung,pin-pud = <0>;
+			samsung,pin-drv = <0>;
+		};
+
+		certify_hall_pin: certify-hall-pins {
+			samsung,pins = "gpa0-2";
+			samsung,pin-function = <0>;
+			samsung,pin-pud = <0>;
+			samsung,pin-drv = <0>;
+		};
+	};
+
+	/* pin-controller 3, [LIVE] */
+	pinctrl_hsi1: pinctrl@11040000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x11040000 0x0 0x1000>;
+		interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
+
+		gpf0: gpf0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpf1: gpf1-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpf2: gpf2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	/* pin-controller 4, [LIVE] */
+	pinctrl_peric0: pinctrl@10430000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x10430000 0x0 0x1000>;
+		interrupts = <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH>;
+
+            hsi2c2_bus: hsi2c2-bus {
+                    samsung,pins = "gpp1-0", "gpp1-1";
+                    samsung,pin-pud-pdn = <0x00>;
+                    samsung,pin-function = <0x02>;
+                    samsung,pin-drv = <0x00>;
+                    samsung,pin-pud = <0x00>;
+                    samsung,pin-con-pdn = <0x03>;
+            };
+
+		/* v113: S2MPB02 torch-mode select pin (stock: torch1-gpio = gpg0-4) */
+		torch_gpio: torch-gpio {
+			samsung,pins = "gpg0-4";
+			samsung,pin-pud-pdn = <0x00>;
+			samsung,pin-function = <0x01>;
+			samsung,pin-drv = <0x00>;
+			samsung,pin-pud = <0x00>;
+			samsung,pin-con-pdn = <0x03>;
+		};
+
+		gpp0: gpp0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp1: gpp1-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp2: gpp2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp3: gpp3-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp4: gpp4-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp5: gpp5-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp13: gpp13-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp14: gpp14-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp15: gpp15-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpg0: gpg0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		uart0_bus: uart0-bus-pins {
+			samsung,pins = "gpg0-2", "gpg0-3";
+			samsung,pin-function = <3>;
+			samsung,pin-pud = <3>;
+		};
+
+		/* v19: [LIVE] downstream tspi2c-bus: gpp4-0 = SDA, gpp4-1 = SCL, function 2, no pull, drive 0 */
+		tspi2c_bus: tspi2c-bus-pins {
+			samsung,pins = "gpp4-0", "gpp4-1";
+			samsung,pin-function = <2>;
+			samsung,pin-pud = <0>;
+			samsung,pin-drv = <0>;
+		};
+
+                
+		/* v20: [LIVE] downstream hsi2c1-bus: gpp0-2 = SCL, gpp0-3 = SDA, function 3, no pull */
+		hsi2c1_bus: hsi2c1-bus-pins {
+			samsung,pins = "gpp0-2", "gpp0-3";
+			samsung,pin-function = <3>;
+			samsung,pin-pud = <0>;
+		};
+
+	/* v25: hsi2c0 (CS40L25A haptics), from live.dts */
+	hsi2c0_bus: hsi2c0-bus-pins {
+		samsung,pins = "gpp0-0", "gpp0-1";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+	};
+
+	/* pin-controller 5, [LIVE] */
+	pinctrl_peric1: pinctrl@10730000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x10730000 0x0 0x1000>;
+		interrupts = <GIC_SPI 534 IRQ_TYPE_LEVEL_HIGH>;
+
+		gpb3: gpb3-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpb4: gpb4-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp11: gpp11-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp12: gpp12-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp16: gpp16-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp17: gpp17-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp18: gpp18-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpg1: gpg1-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpg2: gpg2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpb0: gpb0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpb1: gpb1-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpb2: gpb2-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	/* pin-controller 6, [LIVE] */
+	pinctrl_peric2: pinctrl@11d30000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x11d30000 0x0 0x1000>;
+		interrupts = <GIC_SPI 551 IRQ_TYPE_LEVEL_HIGH>;
+
+		gpp6: gpp6-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp7: gpp7-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp8: gpp8-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp9: gpp9-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpp10: gpp10-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	/* pin-controller 7, [LIVE] */
+	pinctrl_vts: pinctrl@15580000 {
+		compatible = "samsung,exynos2100-pinctrl";
+		reg = <0x0 0x15580000 0x0 0x1000>;
+
+		gpv0: gpv0-gpio-bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+	};
+
+
+	/*
+	 * Deliberately NOT described yet (all [LIVE] from the dump/probes).
+	 * No upstream bindings exist for these Exynos 2100 blocks, so nodes would
+	 * be guesses; add them when the kernel side is chosen.
+	 *   chipid      0x10000000  samsung,exynos2100-chipid
+	 *   MCT         0x10040000  (live kernel uses the arch timer, not the MCT)
+	 *   (v13: watchdogs, debug UART, pinctrl, PMU, reboot/poweroff and volume keys ARE described now; v14: USB2 PHY + hall switches)
+	 *   CMU         ~30 clock controllers, no mainline driver; needs the vendor CAL tables turned into a clk driver
+	 *   USI/I2C/SPI hsi2c/spi blocks behind USI sysreg mode switches (syscon@10421000 etc.); need CMU first
+	 *   RTC/PMIC    s2mps23 (+s2mps24) sit behind ACPM IPC (0x15900000 / mailbox), not on a plain I2C bus
+	 *   UFS         0x13100000 SPI 270, UFS 3.1, M-PHY 4.1, UniPro 1.8,
+	 *               regs: 13100000/13101100/13180000/132a0000/13104000/13108000
+	 *               needs PMU + sysreg 0x11020000
+	 *   USB DWC3    (v8: node added above) PHY at 0x10c00000, sysreg-hsi0
+	 *   display     DSIM 0x19ec0000, DECON decon_0..3 at 0x19f00000 + 0x1000 * n;
+	 *               TE-driven command-mode panel, DSC on, fb0 virtual 1080x4800 stride 4320
+ *               (scanout is kept alive by the stub: TRIG_CON bit 4 cleared; see header)
+	 *   ACPM IPC    0x15900000 (clocks and the s2mps23 PMIC are behind this)
+	 */
+
+	/* v15: ACPM IPC. SRAM + mailbox + protocol node, read-only peek child. */
+	apm_sram: sram@2039000 {
+		compatible = "mmio-sram";
+		reg = <0x0 0x2039000 0x0 0x41000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x0 0x2039000 0x41000>;
+	};
+
+	ap2apm_mailbox: mailbox@15900000 {
+		compatible = "samsung,exynos850-mbox";
+		reg = <0x0 0x15900000 0x0 0x1000>;
+		clocks = <&clk_osc>;
+		clock-names = "pclk";
+		interrupts = <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>;
+		#mbox-cells = <0>;
+	};
+
+	acpm_ipc: power-management {
+		compatible = "samsung,exynos2100-acpm-ipc";
+		mboxes = <&ap2apm_mailbox>;
+		shmem = <&apm_sram>;
+
+		acpm-peek {
+			compatible = "t2s,acpm-peek";
+		};
+
+		rtc {
+			compatible = "t2s,acpm-rtc";
+		};
+
+		/* v88: side power button = S2MPS23 PWRON, STATUS1 (0x0e) bit 0,
+		 * ACPM ch2 / PMIC page (type 1) / speedy chan 0 - same read as
+		 * the XNU s21 keys (s21xnu patch 0125) and the t2s-poweroff node.
+		 * Driver polls it and reports KEY_POWER. */
+		s2mps23-keys {
+			compatible = "t2s,s2mps23-keys";
+			acpm-channel = <2>;
+			pmic-type = <1>;
+			pmic-chan = <0>;
+			poll-interval-ms = <50>;
+			wakeup-source;
+		};
+	};
+
+        /* v19: peric0 sysreg. USI SW_CONF for hsi2c8 is at +0x24 ([LIVE] samsung,usi-offset in the stock DT). */
+        sysreg_peri: syscon@10421000 {
+                compatible = "samsung,exynos2100-sysreg-peri", "syscon";
+                reg = <0x0 0x10421000 0x0 0x100>;
+        };
+
+        /*
+	 * v19: touch panel bus. Stock: hsi2c@105d0000, 400 kHz, GIC SPI 524, touchscreen@48 (slsi,slsi_ts, IRQ gpa1-0).
+	 * Supplies tsp_io (1.8 V) / tsp_avdd (3.0 V) come from the S2DOS05 PMIC at 0x60 on hsi2c1 (0x10560000), marked
+	 * regulator-boot-on, so they may already be on. No child node yet: probe from userspace with i2cdetect first.
+	 */
+        usi_peri_i2c2: usi@105700c0 {
+                compatible = "samsung,exynos850-usi";
+                reg = <0x0 0x105700c0 0x0 0x20>;
+                samsung,sysreg = <&sysreg_peri 0x0c>;
+                samsung,mode = <USI_V2_I2C>;
+                #address-cells = <2>;
+                #size-cells = <2>;
+                ranges;
+
+                clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+                clock-names = "pclk", "ipclk";
+                status = "okay";
+
+                hsi2c_2: i2c@10570000 {
+                        compatible = "samsung,exynosautov9-hsi2c";
+                        reg = <0x0 0x10570000 0x0 0xc0>;
+                        interrupts = <GIC_SPI 518 IRQ_TYPE_LEVEL_HIGH>;
+                        #address-cells = <1>;
+                        #size-cells = <0>;
+                        clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+                        clock-names = "hsi2c", "hsi2c_pclk";
+                        clock-frequency = <400000>;
+                        pinctrl-0 = <&hsi2c2_bus>;
+                        pinctrl-names = "default";
+                        status = "okay";
+                };
+        };
+
+	/* v25: hsi2c_0 @10550000, CS40L25A haptics at 0x40. Stock: usi-offset 0x04, GIC SPI 516. */
+	usi_peri_i2c0: usi@105500c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x105500c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peri 0x04>;
+		samsung,mode = <USI_V2_I2C>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		hsi2c_0: i2c@10550000 {
+			compatible = "samsung,exynosautov9-hsi2c";
+			reg = <0x0 0x10550000 0x0 0xc0>;
+			interrupts = <GIC_SPI 516 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+			clock-names = "hsi2c", "hsi2c_pclk";
+			clock-frequency = <400000>;
+			pinctrl-0 = <&hsi2c0_bus>;
+			pinctrl-names = "default";
+			status = "okay";
+
+                        /* v25: CS40L25A haptics, stage-1 driver. reset: logical 1 = running. IRQ/pinctrl not used yet. */
+                        cs40l25a@40 {
+                                compatible = "cirrus,cs40l25a";
+                                reg = <0x40>;
+                                reset-gpios = <&gpg0 0 0>;
+                                irq-gpio = <&gpm18 0 GPIO_ACTIVE_LOW>;
+                                cirrus,boost-ind-nanohenry = <1000>;
+                                cirrus,boost-cap-microfarad = <4>;
+                                cirrus,boost-ipk-milliamp = <3100>;
+                        };
+		};
+	};
+
+	usi_peri_i2c8: usi@105d00c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x105d00c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peri 0x24>;
+		samsung,mode = <USI_V2_I2C>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		hsi2c_8: i2c@105d0000 {
+			compatible = "samsung,exynosautov9-hsi2c";
+			reg = <0x0 0x105d0000 0x0 0xc0>;
+			interrupts = <GIC_SPI 524 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+			clock-names = "hsi2c", "hsi2c_pclk";
+			clock-frequency = <400000>;
+			pinctrl-0 = <&tspi2c_bus>;
+			pinctrl-names = "default";
+			status = "okay";
+
+                touchscreen@48 {
+                        compatible = "slsi,slsi_ts";
+                        status = "okay";
+                        reg = <0x48>;
+
+                        pinctrl-names = "on_state", "off_state";
+                        pinctrl-0 = <&tsp_attn_irq>;
+                        pinctrl-1 = <&tsp_attn_input>;
+
+                        tsp_io_ldo-supply = <&tsp_io>;
+                        tsp_avdd_ldo-supply = <&tsp_avdd>;
+
+                        sec,irq_gpio = <&gpa1 0 0>;
+    sec,irq_gpio-gpios = <&gpa1 0 0>;
+
+                        sec,project_name = "t2";
+                        sec,firmware_name = "y792_t2.bin";
+                        sec,bringup = <0>;
+                        sec,regulator_boot_on;
+
+                        sec,tclm_level = <2>;
+                        sec,afe_base = <0x115>;
+                        sec,area-size = <0x85 0x10a 0x155>;
+                        sec,max_coords = <0x1000 0x1000>;
+
+                        enable_settings_aot;
+                        support_dex_mode;
+                        support_fod;
+                        support_input_monitor;
+                        support_mis_calibration_test;
+                        support_ear_detect_mode;
+                        sync-reportrate-120;
+                        support_vrr;
+                        support_open_short_test;
+                        support_wireless_tx;
+                };
+		};
+	};
+
+
+	/*
+	 * v20: PMIC bus. Stock: hsi2c@10560000, GIC SPI 515, USI sw_conf at sysreg+0x08, S2DOS05 at 0x60.
+	 * The bootloader already used this block (clocks are on), so it doubles as an A/B test of the mainline I2C+USI path:
+	 * if i2cdetect sees 0x60 here but nothing on hsi2c8, the problem is hsi2c8's own clock gate/pinmux, not driver/GIC.
+	 * LDO2 = tsp_io 1.8 V, LDO3 = tsp_avdd 3.0 V power the touch IC and its bus pull-ups. always-on: no consumer yet and
+	 * the regulator core would otherwise switch an unused boot-on rail off at late_initcall.
+	 */
+	usi_peri_i2c1: usi@105600c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x105600c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peri 0x08>;
+		samsung,mode = <USI_V2_I2C>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		hsi2c_1: i2c@10560000 {
+			compatible = "samsung,exynosautov9-hsi2c";
+			reg = <0x0 0x10560000 0x0 0xc0>;
+			interrupts = <GIC_SPI 515 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+			clock-names = "hsi2c", "hsi2c_pclk";
+			clock-frequency = <400000>;
+			pinctrl-0 = <&hsi2c1_bus>;
+			pinctrl-names = "default";
+			status = "okay";
+
+			pmic@60 {
+				compatible = "samsung,s2dos05pmic";
+				reg = <0x60>;
+
+				regulators {
+					tsp_io: s2dos05-ldo2 {
+						regulator-name = "tsp_io";
+						regulator-min-microvolt = <1800000>;
+						regulator-max-microvolt = <1800000>;
+						regulator-boot-on;
+						regulator-always-on;
+					};
+
+					tsp_avdd: s2dos05-ldo3 {
+						regulator-name = "tsp_avdd";
+						regulator-min-microvolt = <3000000>;
+						regulator-max-microvolt = <3000000>;
+						regulator-boot-on;
+						regulator-always-on;
+					};
+				};
+			};
+		};
+	};
+};
+
+/* v21: MAX77705 PMIC (0x66), charger (0x69), fuel gauge (0x36) on hsi2c_2 (0x10570000) */
+/ {
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4800000>;
+		voltage-max-design-microvolt = <4420000>;
+		voltage-min-design-microvolt = <3200000>;
+		constant-charge-voltage-max-microvolt = <4420000>;
+	};
+};
+
+&pinctrl_cmgpeint {
+	pmic_irq_pins: pmic-irq-pins {
+		samsung,pins = "gpa1-6";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&hsi2c_2 {
+	pmic@66 {
+		compatible = "maxim,max77705";
+		reg = <0x66>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <6 IRQ_TYPE_EDGE_FALLING 0>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pmic_irq_pins>;
+	};
+
+	max77705_charger: charger@69 {
+		compatible = "maxim,max77705-charger";
+		reg = <0x69>;
+		monitored-battery = <&battery>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <6 IRQ_TYPE_EDGE_FALLING 0>;
+	};
+
+	fuel-gauge@36 {
+		compatible = "maxim,max77705-battery";
+		maxim,rsns-microohm = <5000>;
+		reg = <0x36>;
+		power-supplies = <&max77705_charger>;
+	};
+};
+
+/* v22: CS35L41 amps on hsi2c @11f10000 (PERIC2), from live.dts */
+&pinctrl_peric2 {
+	ssp_spi7_bus: ssp-spi7-bus {
+		samsung,pins = "gpp7-0", "gpp7-1", "gpp7-2";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+
+	ssp_spi7_cs: ssp-spi7-cs {
+		samsung,pins = "gpp7-3";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+	};
+
+	hsi2c19_amp_bus: hsi2c19-amp-bus {
+		samsung,pins = "gpp9-2", "gpp9-3";
+		samsung,pin-function = <3>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&pinctrl_cmgpeint {
+	ssp_batch_wake: ssp-batch-wake {
+		samsung,pins = "gpa0-5";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
+
+	ssp_host_req: ssp-host-req {
+		samsung,pins = "gpa1-7";
+		samsung,pin-function = <15>;
+		samsung,pin-pud = <1>;
+		samsung,pin-drv = <3>;
+	};
+
+	ssp_hub_irq: ssp-hub-irq {
+		samsung,pins = "gpa4-0";
+		samsung,pin-function = <15>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+&pinctrl_cmgp {
+	ssp_mcu_resp: ssp-mcu-resp {
+		samsung,pins = "gpm11-0";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+&pinctrl_peric1 {
+	ssp_mcu_req: ssp-mcu-req {
+		samsung,pins = "gpb1-1";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+
+	ssp_gps_pwr: ssp-gps-pwr {
+		samsung,pins = "gpp12-1";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <1>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+/ {
+	sysreg_peric2: syscon@11d21000 {
+		compatible = "samsung,exynos2100-sysreg-peri", "syscon";
+		reg = <0x0 0x11d21000 0x0 0x100>;
+	};
+
+	/* first-probe stand-ins; the real supplies are PMIC LDO2 / VBAT */
+	amp_va: regulator-amp-va {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-va";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+	amp_vp: regulator-amp-vp {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-vp";
+		regulator-min-microvolt = <3800000>;
+		regulator-max-microvolt = <3800000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * v113: hsi2c@14f00000 (stock hsi2c_38, GIC SPI 124) - S2MPB02 sub-PMIC
+	 * at 0x59 (camera power + rear flash/torch). Direct controller node;
+	 * if the bus doesn't probe (USI pin mux), wrap it like the other
+	 * peric buses and set the sysreg mux offset.
+	 */
+	hsi2c_38: i2c@14f00000 {
+		compatible = "samsung,exynosautov9-hsi2c";
+		reg = <0x0 0x14f00000 0x0 0x1000>;
+		interrupts = <GIC_SPI 124 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "hsi2c", "hsi2c_pclk";
+		clock-frequency = <400000>;
+		pinctrl-0 = <&hsi2c38_bus>;
+		pinctrl-names = "default";
+		status = "okay";
+
+		/* v113: torch/flashlight. Stock pins: torch = gpg0-4, flash = gpb5-3 (both active-low). */
+		t2s_s2mpb02_torch: torch@59 {
+			compatible = "t2s,s2mpb02-torch";
+			reg = <0x59>;
+			torch-gpios = <&gpg0 4 GPIO_ACTIVE_LOW>;
+			flash-gpios = <&gpb5 3 GPIO_ACTIVE_LOW>;
+			pinctrl-0 = <&torch_gpio>, <&flash_gpio>;
+			pinctrl-names = "default";
+			status = "okay";
+		};
+	};
+
+	usi_peric2_i2c: usi@11f100c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x11f100c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peric2 0x1c>;
+		samsung,mode = <USI_V2_I2C>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		hsi2c_amp: i2c@11f10000 {
+			compatible = "samsung,exynosautov9-hsi2c";
+			reg = <0x0 0x11f10000 0x0 0xc0>;
+			interrupts = <GIC_SPI 276 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+			clock-names = "hsi2c", "hsi2c_pclk";
+			clock-frequency = <400000>;
+			pinctrl-0 = <&hsi2c19_amp_bus>;
+			pinctrl-names = "default";
+			status = "okay";
+
+			amp_bot: cs35l41@40 {
+				compatible = "cirrus,cs35l41";
+				reg = <0x40>;
+				reset-gpios = <&gpb1 0 0>;
+				VA-supply = <&amp_va>;
+				VP-supply = <&amp_vp>;
+				#sound-dai-cells = <1>;
+				cirrus,boost-peak-milliamp = <4100>;
+				cirrus,right-channel-amp;
+				cirrus,asp-sdout-hiz = <3>;
+			};
+			amp_top: cs35l41@41 {
+				compatible = "cirrus,cs35l41";
+				reg = <0x41>;
+				reset-gpios = <&gpb1 3 0>;
+				VA-supply = <&amp_va>;
+				VP-supply = <&amp_vp>;
+				#sound-dai-cells = <1>;
+				cirrus,boost-peak-milliamp = <4100>;
+				cirrus,asp-sdout-hiz = <3>;
+			};
+		};
+	};
+
+	usi_peric2_spi: usi@11ec00c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x11ec00c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peric2 0x08>;
+		samsung,mode = <USI_V2_SPI>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_spi7>, <&clk_spi7>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		spi7: spi@11ec0000 {
+			compatible = "samsung,exynos-spi";
+			/* SPI registers occupy 0x00..0x2c; the USI control block starts at +0xc0. */
+			reg = <0x0 0x11ec0000 0x0 0xc0>;
+			interrupts = <GIC_SPI 555 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_spi7>, <&clk_spi7>;
+			clock-names = "spi", "spi_busclk0";
+			pinctrl-names = "default";
+			pinctrl-0 = <&ssp_spi7_bus &ssp_spi7_cs>;
+			cs-gpios = <&gpp7 3 0>;
+			samsung,spi-fifosize = <64>;
+			samsung,spi-src-clk = <0>;
+			status = "okay";
+
+			bcm4773: sensorhub@0 {
+				compatible = "ssp,BCM4773";
+				reg = <0>;
+				spi-max-frequency = <25000000>;
+				spi-cpol;
+				spi-cpha;
+				pinctrl-names = "default";
+				pinctrl-0 = <&ssp_batch_wake &ssp_host_req &ssp_hub_irq
+					      &ssp_mcu_resp &ssp_mcu_req &ssp_gps_pwr>;
+				ssp-acc-position = <2>;
+				ssp-mag-position = <6>;
+				ssp-mag-type = <1>;
+				ssp-ap-rev = <1>;
+				ssp-sns-combination = <0>;
+				ssp-glass-type = <0>;
+				ssp-gps-pwr-en = <&gpp12 1 0>;
+				ssp-host-req = <&gpa1 7 0>;
+				ssp-mcu-req = <&gpb1 1 0>;
+				ssp-mcu-resp = <&gpm11 0 0>;
+				ssp-batch-wake-irq = <&gpa0 5 0>;
+				ssp-shub-int = <&gpa4 0 0>;
+				ssp-vdd-mcu-1p8 = "vdd_mcu_1p8";
+			};
+		};
+	};
+
+    /* Exynos2100 ABOX first-light topology */
+    abox_gic: abox-gic@18cf0000 {
+		status = "okay";
+        compatible = "samsung,abox-gic";
+        reg = <0x0 0x18cf1000 0x0 0x1000>,
+              <0x0 0x18cf2000 0x0 0x1004>;
+        reg-names = "gicd", "gicc";
+        interrupts = <GIC_SPI 25 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-controller;
+        #interrupt-cells = <3>;
+    };
+
+    abox: abox@18c50000 {
+		status = "okay";
+        compatible = "samsung,abox";
+
+        reg = <0x0 0x18c50000 0x0 0x40000>,
+              <0x0 0x18c10000 0x0 0x10000>,
+              <0x0 0x18e00000 0x0 0x15a000>,
+              <0x0 0x18ce0000 0x0 0x10000>,
+              <0x0 0x15500000 0x0 0x100000>;
+        reg-names = "sfr", "sysreg", "sram", "timer", "mailbox_apm";
+
+        #address-cells = <2>;
+        #size-cells = <1>;
+        ranges;
+
+        iommus = <&sysmmu_aud>;
+        memory-region = <&abox_rmem>;
+
+        clocks = <&abox_clk_pll>,
+                 <&abox_clk_pll1>,
+                 <&abox_clk_audif>,
+                 <&abox_clk_cpu>,
+                 <&abox_clk_dmic>,
+                 <&abox_clk_bus>,
+                 <&abox_clk_cnt>,
+                 <&abox_clk_cp_pcmc>,
+                 <&abox_clk_aud_pcmc>;
+        clock-names = "pll", "pll1", "audif", "cpu", "dmic", "bus", "cnt", "cp_pcmc", "aud_pcmc";
+
+        #sound-dai-cells = <1>;
+        sound-name-prefix = "ABOX";
+
+        samsung,abox-gic = <&abox_gic>;
+        samsung,uaif-max-div = <0x200>;
+
+        /* stock abox@18c50000 props that were missing (v54): pm-qos tables, LLC
+         * partition, quirks. Without pm-qos-aud the AUD floor stays 0kHz. */
+        samsung,pm-qos-aud = <0x120160 0x104410 0xc3500 0x900b0 0x60310 0x30188 0x00>;
+        samsung,pm-qos-int = <0x00 0x00 0x00 0x00 0x00>;
+        samsung,pm-qos-stable-min = <0x24220>;
+        samsung,abox-llc-way = <0x06 0x0a 0x00 0x00>;
+        /* v57: dropped "silent reset" - with the DSP still faulting it creates an
+         * infinite failsafe loop: fault -> failsafe_report -> silent reset (PMU
+         * ABOX_OPTION) -> fw reboot -> fault ... flooding the console with GPR
+         * dumps until the box freezes. Keep only "try to asrc off". */
+        samsung,quirks = "try to asrc off";
+
+        samsung,ipc-tx-area = <0x1 0x850000 0x18000>;
+        samsung,ipc-rx-area = <0x1 0x868000 0x18000>;
+        samsung,shm-area = <0x1 0x8bc000 0x4000>;
+        samsung,handshake-area = <0x0 0x2f2e0 0x20>;
+
+        /* Samsung ABOX vendor firmware payloads, copied from the stock DTB. */
+        ext-bin-0 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "dax_param.bin";
+            samsung,offset = <0x510000>;
+        };
+
+        ext-bin-1 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "AP_AUDIO_SLSI.bin";
+            samsung,offset = <0x52e000>;
+        };
+
+        ext-bin-2 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "APBargeIn_AUDIO_SLSI.bin";
+            samsung,offset = <0x596000>;
+        };
+
+        ext-bin-3 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "APBiBF_AUDIO_SLSI.bin";
+            samsung,offset = <0x599000>;
+        };
+
+        ext-bin-4 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "APDV_AUDIO_SLSI.bin";
+            samsung,offset = <0x59a000>;
+        };
+
+        ext-bin-5 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "SoundBoosterParam.bin";
+            samsung,offset = <0x61a000>;
+        };
+
+        /* The stock DT references ATUNE_Param.bin; it is absent from vendor. */
+        ext-bin-6 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "ATUNE_Param.bin";
+            samsung,offset = <0x61e000>;
+        };
+
+        ext-bin-7 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "bidirmic.bin";
+            samsung,offset = <0x680000>;
+        };
+
+        ext-bin-8 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "rxse.bin";
+            samsung,offset = <0x735000>;
+        };
+
+        ext-bin-9 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "avsyncmix.bin";
+            samsung,offset = <0x7e5000>;
+        };
+
+        ext-bin-10 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "txse1.bin";
+            samsung,offset = <0x1800000>;
+        };
+
+        ext-bin-11 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "txse2.bin";
+            samsung,offset = <0x1b00000>;
+        };
+
+        ext-bin-12 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "volumemonitor.bin";
+            samsung,offset = <0x1b32000>;
+        };
+
+        ext-bin-13 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "sb_music.bin";
+            samsung,offset = <0x1b4b000>;
+        };
+
+        ext-bin-14 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "sb_others.bin";
+            samsung,offset = <0x1c13000>;
+        };
+
+        ext-bin-15 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "sb_ll.bin";
+            samsung,offset = <0x1cdb000>;
+        };
+
+        ext-bin-16 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "listenbackeffect.bin";
+            samsung,offset = <0x1da3000>;
+        };
+
+        ext-bin-17 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "a2dpcom.bin";
+            samsung,offset = <0x1e07000>;
+        };
+
+        ext-bin-18 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,changable;
+            samsung,name = "APVD_AUDIO_SLSI.bin";
+            samsung,offset = <0x1ffb000>;
+        };
+
+        ext-bin-19 {
+            compatible = "samsung,abox-ext-bin";
+            samsung,area = <1>;
+            samsung,name = "txse4.bin";
+            samsung,offset = <0x2000000>;
+        };
+
+        abox-debug@0 {
+        	compatible = "samsung,abox-debug";
+        	/* stock: <abox_rmem abox_slog>; a literal 0 at index 0 breaks of_parse_phandle(0),
+        	 * leaving abox_dbg uninitialized ("abox dbg isn't initialized" on every dump) */
+        	memory-region = <&abox_rmem &abox_slog>;
+        	reg = <0x0 0x0 0x0>;
+        };
+
+        /* v54: nodes present in stock abox@18c50000 but missing here. abox-vss gives the
+         * DSP's VSS framework its magic page (boot log: "vss parameter(0x0) alloc").
+         * abox-tplg loads abox_tplg.bin - the DSP processing graph; without it the
+         * "Go processing!" threads walk an empty graph (Calliope undefined exception
+         * 0x8005e3cc at stream start). abox-effect is the DSP effect SFR window. */
+        abox-vss@0 {
+            compatible = "samsung,abox-vss";
+            samsung,magic-offset = <0x700000>;
+            reg = <0x0 0x0 0x0>;
+        };
+
+        abox_tplg: abox-tplg@0 {
+            compatible = "samsung,abox-tplg";
+            sound-name-prefix = "ABOX";
+            reg = <0x0 0x0 0x0>;
+        };
+
+        /* v54: nodes present in stock abox@18c50000 but missing here. abox-vss gives the
+         * DSP's VSS framework its magic page (boot log: "vss parameter(0x0) alloc").
+         * abox-tplg loads abox_tplg.bin - the DSP processing graph; without it the
+         * "Go processing!" threads walk an empty graph (Calliope undefined exception
+         * 0x8005e3cc at stream start). abox-effect is the DSP effect SFR window.
+         * v55: labels added - the sound card binds them via samsung,aux. */
+        abox_effect: abox-effect@18e2e000 {
+            compatible = "samsung,abox-effect";
+            reg-names = "reg";
+            reg = <0x0 0x18e2e000 0x1000>;
+        };
+
+        abox-core@18c55000 {
+            compatible = "samsung,abox-core";
+            reg = <0x0 0x18c55000 0x80>;
+            reg-names = "gpr";
+            samsung,id = <0>;
+            samsung,type = "CA32";
+            samsung,pmu_power = <0x36c0 0x1>;
+            samsung,pmu_enable = <0x36cc 0x1>;
+            samsung,pmu_standby = <0x36e4 0x11>;
+
+            abox-firmware-sram0 {
+                samsung,name = "calliope_sram.bin";
+                samsung,area = <0>;
+                samsung,offset = <0>;
+                samsung,fw-signed;
+                samsung,fw-id = <0>;
+            };
+
+            abox-firmware-dram0 {
+                samsung,name = "calliope_dram.bin";
+                samsung,area = <1>;
+                samsung,offset = <0>;
+            };
+        };
+
+        abox-core@18c55080 {
+            compatible = "samsung,abox-core";
+            reg = <0x0 0x18c55080 0x80>,
+                  <0x0 0x18c55100 0x4>;
+            reg-names = "gpr", "status";
+            samsung,id = <1>;
+            samsung,type = "CA32";
+            samsung,pmu_power = <0x3700 0x1>;
+            samsung,pmu_enable = <0x3720 0x1>;
+            samsung,pmu_standby = <0x3724 0x1>;
+
+            abox-firmware-sram1 {
+                samsung,name = "calliope_sram_2.bin";
+                samsung,area = <0>;
+                samsung,offset = <0x32000>;
+            };
+
+            abox-firmware-dram1 {
+                samsung,name = "calliope_dram_2.bin";
+                samsung,area = <1>;
+                samsung,offset = <0x280000>;
+            };
+        };
+
+        /* v104: remaining stock ABOX DAI children (RDMA1-11 normal, WDMA1-7,
+         * UAIF0/1/3-6, DDMA, DUAL, UDMA, DSIF) copied from live.dts. Without
+         * them the DSP graph faults at "Go processing" (0x8005e3cc) and
+         * playback opens fail EINVAL. UAIF/DSIF clocks point at the UAIF2
+         * stand-ins; pinctrl/phandle/memory-region props dropped (compr
+         * RDMA1 skipped for now - it needs a memory-region pool). */
+		abox_wdma_3: abox-wdma@18c53300 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA3";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53300 0x80>;
+			samsung,id = <0x03>;
+		};
+
+		abox_udma_wr_dual_0: abox-udma-wr-dual@18c5c780 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-udma-wr-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UDMA WR0 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5c780 0x80>;
+			samsung,id = <0x00>;
+		};
+
+		/* v106: compressed RDMA (stock node, skipped in v104). */
+		abox_rdma_1: abox-rdma@18c51100 {
+			samsung,buffer_type = "dma";
+			memory-region = <&abox_rdma_compr_pool>;
+			compatible = "samsung,abox-rdma-compr";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "compress";
+			sound-name-prefix = "ABOX ComprTx0";
+			reg-names = "sfr", "mailbox";
+			reg = <0x0 0x18c51100 0x100 0x0 0x18e2f600 0x70>;
+			samsung,id = <0x01>;
+		};
+
+		abox_rdma_9: abox-rdma@18c51900 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA9";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51900 0x100>;
+			samsung,id = <0x09>;
+		};
+
+		abox_wdma_2: abox-wdma@18c53200 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA2";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53200 0x80>;
+			samsung,id = <0x02>;
+		};
+
+		abox_wdma_6: abox-wdma@18c53600 {
+			samsung,buffer_type = "ion";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA6";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53600 0x80>;
+			samsung,id = <0x06>;
+		};
+
+		abox_rdma_11: abox-rdma@18c51b00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA11";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51b00 0x100>;
+			samsung,id = <0x0b>;
+		};
+
+		abox_uaif_4: abox-uaif@18c50c40 {
+			clock-names = "bclk", "bclk_gate";
+			compatible = "samsung,abox-uaif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UAIF4";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50c40 0x10>;
+			samsung,id = <0x04>;
+		};
+
+		abox_ddma_4: abox-ddma@18c53c00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-ddma";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DBG4";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53c00 0x100>;
+			samsung,id = <0x04>;
+		};
+
+		abox_rdma_4: abox-rdma@18c51400 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA4";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51400 0x100>;
+			samsung,id = <0x04>;
+		};
+
+		abox_wdma_1: abox-wdma@18c53100 {
+			samsung,buffer_type = "ion";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA1";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53100 0x80>;
+			samsung,id = <0x01>;
+		};
+
+		abox_dual_5: abox-dual@18c53580 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA5 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53580 0x80>;
+			samsung,id = <0x05>;
+		};
+
+		abox_dual_2: abox-dual@18c53280 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA2 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53280 0x80>;
+			samsung,id = <0x02>;
+		};
+
+		abox_udma_rd_0: abox-udma-rd@18c5c100 {
+			samsung,buffer_type = "ram";
+			compatible = "samsung,abox-udma-rd";
+			#sound-dai-cells = <0x00>;
+			samsung,buffer-address = <0x03 0x10ffd000 0x2000>;
+			sound-name-prefix = "ABOX UDMA RD0";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5c100 0x80>;
+			samsung,id = <0x00>;
+		};
+
+		abox_udma_rd_1: abox-udma-rd@18c5c200 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-udma-rd";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UDMA RD1";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5c200 0x80>;
+			samsung,id = <0x01>;
+		};
+
+		abox_udma_wr_debug_0: abox-udma-wr-debug@18c5cd00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-udma-wr-debug";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UDMA DBG0";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5cd00 0x80>;
+			samsung,id = <0x00>;
+		};
+
+		abox_rdma_10: abox-rdma@18c51a00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA10";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51a00 0x100>;
+			samsung,id = <0x0a>;
+		};
+
+		abox_udma_wr_1: abox-udma-wr@18c5c800 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-udma-wr";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UDMA WR1";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5c800 0x80>;
+			samsung,id = <0x01>;
+		};
+
+		abox_uaif_5: abox-uaif@18c50c50 {
+			clock-names = "bclk", "bclk_gate";
+			compatible = "samsung,abox-uaif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UAIF5";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50c50 0x10>;
+			samsung,id = <0x05>;
+		};
+
+		abox_ddma_1: abox-ddma@18c53900 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-ddma";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DBG1";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53900 0x100>;
+			samsung,id = <0x01>;
+		};
+
+		abox_dual_3: abox-dual@18c53380 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA3 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53380 0x80>;
+			samsung,id = <0x03>;
+		};
+
+		abox_dual_7: abox-dual@18c53780 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA7 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53780 0x80>;
+			samsung,id = <0x07>;
+		};
+
+		abox_wdma_7: abox-wdma@18c53700 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA7";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53700 0x80>;
+			samsung,id = <0x07>;
+		};
+
+		abox_rdma_2: abox-rdma@18c51200 {
+			samsung,buffer_type = "ion";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA2";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51200 0x100>;
+			samsung,id = <0x02>;
+		};
+
+		abox_rdma_7: abox-rdma@18c51700 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA7";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51700 0x100>;
+			samsung,id = <0x07>;
+		};
+
+		abox_wdma_5: abox-wdma@18c53500 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA5";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53500 0x80>;
+			samsung,id = <0x05>;
+		};
+
+		abox_dual_1: abox-dual@18c53180 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA1 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53180 0x80>;
+			samsung,id = <0x01>;
+		};
+
+		abox_dual_0: abox-dual@18c53080 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA0 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53080 0x80>;
+			samsung,id = <0x00>;
+		};
+
+		abox_wdma_4: abox-wdma@18c53400 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-wdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX WDMA4";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53400 0x80>;
+			samsung,id = <0x04>;
+		};
+
+		abox_dual_6: abox-dual@18c53680 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA6 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53680 0x80>;
+			samsung,id = <0x06>;
+		};
+
+		abox_ddma_2: abox-ddma@18c53a00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-ddma";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DBG2";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53a00 0x100>;
+			samsung,id = <0x02>;
+		};
+
+		abox_ddma_3: abox-ddma@18c53b00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-ddma";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DBG3";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53b00 0x100>;
+			samsung,id = <0x03>;
+		};
+
+		abox_rdma_3: abox-rdma@18c51300 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,asrc-id = <0x07>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA3";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51300 0x100>;
+			samsung,id = <0x03>;
+		};
+
+		abox_udma_wr_dual_1: abox-udma-wr-dual@18c5c880 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-udma-wr-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UDMA WR1 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5c880 0x80>;
+			samsung,id = <0x01>;
+		};
+
+		abox_rdma_8: abox-rdma@18c51800 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA8";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51800 0x100>;
+			samsung,id = <0x08>;
+		};
+
+		abox_uaif_6: abox-uaif@18c50c60 {
+			clock-names = "bclk", "bclk_gate", "mux";
+			compatible = "samsung,abox-uaif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UAIF6";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50c60 0x10>;
+			samsung,id = <0x06>;
+		};
+
+		abox_dual_4: abox-dual@18c53480 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-dual";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX WDMA4 DUAL";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53480 0x80>;
+			samsung,id = <0x04>;
+		};
+
+		abox_uaif_1: abox-uaif@18c50c10 {
+			clock-names = "bclk", "bclk_gate";
+			compatible = "samsung,abox-uaif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UAIF1";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50c10 0x10>;
+			samsung,id = <0x01>;
+		};
+
+		abox_uaif_0: abox-uaif@18c50c00 {
+			clock-names = "bclk", "bclk_gate";
+			compatible = "samsung,abox-uaif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UAIF0";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50c00 0x10>;
+			samsung,id = <0x00>;
+		};
+
+		abox_ddma_0: abox-ddma@18c53800 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-ddma";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DBG0";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53800 0x100>;
+			samsung,id = <0x00>;
+		};
+
+		abox_dsif: abox-dsif@18c50cf0 {
+			clock-names = "bclk", "bclk_gate";
+			compatible = "samsung,abox-dsif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DSIF";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50cf0 0x10>;
+			samsung,id = <0x07>;
+		};
+
+		abox_uaif_3: abox-uaif@18c50c30 {
+			clock-names = "bclk", "bclk_gate";
+			compatible = "samsung,abox-uaif";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX UAIF3";
+			reg-names = "sfr";
+			clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+			reg = <0x00 0x18c50c30 0x10>;
+			samsung,id = <0x03>;
+		};
+
+		abox_udma_wr_0: abox-udma-wr@18c5c700 {
+			samsung,buffer_type = "ram";
+			compatible = "samsung,abox-udma-wr";
+			#sound-dai-cells = <0x00>;
+			samsung,buffer-address = <0x03 0x10ff4000 0x9000>;
+			sound-name-prefix = "ABOX UDMA WR0";
+			reg-names = "sfr";
+			reg = <0x00 0x18c5c700 0x80>;
+			samsung,id = <0x00>;
+		};
+
+		abox_ddma_5: abox-ddma@18c53d00 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-ddma";
+			#sound-dai-cells = <0x00>;
+			sound-name-prefix = "ABOX DBG5";
+			reg-names = "sfr";
+			reg = <0x00 0x18c53d00 0x100>;
+			samsung,id = <0x05>;
+		};
+
+		abox_rdma_5: abox-rdma@18c51500 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA5";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51500 0x100>;
+			samsung,id = <0x05>;
+		};
+
+		abox_rdma_6: abox-rdma@18c51600 {
+			samsung,buffer_type = "dma";
+			compatible = "samsung,abox-rdma";
+			#sound-dai-cells = <0x01>;
+			samsung,type = "normal";
+			sound-name-prefix = "ABOX RDMA6";
+			reg-names = "sfr";
+			reg = <0x00 0x18c51600 0x100>;
+			samsung,id = <0x06>;
+		};
+
+    };
+
+
+
+/*
+ * ABOX -> UAIF2 -> dual CS35L41 speaker topology.
+ *
+ * UAIF2 is ABOX DAI #2.  The two CS35L41 codecs are the already-probed
+ * amp_bot (@40) and amp_top (@41) nodes above.
+ */
+sound {
+        compatible = "samsung,exynos2100-madera";
+        /* #77: audio bisect step B - aux = abox_tplg ONLY (effect excluded).
+         * #76 (effect-only) booted, so abox_effect is innocent; expected to
+         * freeze at the tplg load - watch the console/journalctl for the last
+         * line (soc-topology pass / abox_tplg probe markers from #60). */
+        status = "okay";
+        samsung,aux = <&abox_tplg>;
+        /* #66 root cause: the v63-debug samsung,aux removal was never restored,
+         * so num_aux_devs was 0 and the tplg/effect components never probed.
+         * Order matches the pre-#63 DTB: abox-effect, then abox-tplg. */
+        samsung,routing = "SPEAKER", "AMP_BOT SPK", "SPEAKER", "AMP_TOP SPK";
+
+		sifs0 {
+			cpu { sound-dai = <&abox 0>; };
+		};
+
+		rdma0 {
+			platform { sound-dai = <&abox_rdma_0 0>; };
+			cpu { sound-dai = <&abox_rdma_0 0>; };
+		};
+
+		rdma0_be {
+			platform { sound-dai = <&abox_rdma_0 1>; };
+			cpu { sound-dai = <&abox_rdma_0 1>; };
+		};
+
+		uaif2 {
+			format = "dsp_a";
+			codec { sound-dai = <&amp_bot 0>, <&amp_top 0>; };
+			cpu { sound-dai = <&abox_uaif_2>; };
+		};
+};
+
+};
+
+/* v22b dummy irq: gpm16 has no EINT in banks1, so give the amps an unused SPI so cs35l41 probes */
+&amp_bot { interrupt-parent = <&gic>; interrupts = <GIC_SPI 600 IRQ_TYPE_LEVEL_HIGH>; };
+&amp_top { interrupt-parent = <&gic>; interrupts = <GIC_SPI 600 IRQ_TYPE_LEVEL_HIGH>; };
+
+/* v22c boost: UNVERIFIED typical values (live.dts has only peak=4100); verify before playing audio */
+&amp_bot { cirrus,boost-ind-nanohenry = <1000>; cirrus,boost-cap-microfarad = <15>; };
+&amp_top { cirrus,boost-ind-nanohenry = <1000>; cirrus,boost-cap-microfarad = <15>; };
+
+/* v22d: unique ASoC name prefixes so the two cs35l41 amps don't collide on control names */
+&amp_bot { sound-name-prefix = "AMP_BOT"; };
+&amp_top { sound-name-prefix = "AMP_TOP"; };
+
+/* v23: first ABOX DMA/IF children (copied from live.dts), clock stand-ins are guesses */
+/ {
+
+	abox_clk_uaif2_gate: abox-clock-uaif2-gate {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24576000>;
+	};
+};
+
+&abox {
+	abox_uaif_2: abox-uaif@18c50c20 {
+		pinctrl-names = "default", "active", "idle";
+		pinctrl-0 = <&aud_i2s2_bus>;
+		pinctrl-1 = <&aud_i2s2_bus>;
+		pinctrl-2 = <&aud_i2s2_idle>;
+		compatible = "samsung,abox-uaif";
+		reg = <0x0 0x18c50c20 0x10>;
+		reg-names = "sfr";
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "ABOX UAIF2";
+		clocks = <&abox_clk_uaif2_bclk>, <&abox_clk_uaif2_gate>;
+		clock-names = "bclk", "bclk_gate";
+		samsung,id = <2>;
+	};
+
+	abox_wdma_0: abox-wdma@18c53000 {
+		compatible = "samsung,abox-wdma";
+		reg = <0x0 0x18c53000 0x80>;
+		reg-names = "sfr";
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "ABOX WDMA0";
+		samsung,buffer_type = "dma";
+		samsung,type = "normal";
+		samsung,id = <0>;
+	};
+
+	abox_rdma_0: abox-rdma@18c51000 {
+		compatible = "samsung,abox-rdma";
+		reg = <0x0 0x18c51000 0x100>;
+		reg-names = "sfr";
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "ABOX RDMA0";
+		samsung,buffer_type = "dma";
+		samsung,type = "normal";
+		samsung,id = <0>;
+	};
+};
+
+/* v24: UAIF2 / I2S2 pins (BCLK/LRCK/SDI/SDO) to the CS35L41 amps, from live.dts */
+&pinctrl_peric1 {
+	aud_i2s2_bus: aud-i2s2-bus {
+		samsung,pins = "gpb2-0", "gpb2-1", "gpb2-2", "gpb2-3";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <0>;
+	};
+	aud_i2s2_idle: aud-i2s2-idle {
+		samsung,pins = "gpb2-0", "gpb2-1", "gpb2-2", "gpb2-3";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <1>;
+	};
+};
+
+/* v27: s2mpu subsystem list for exynos-s2mpu.c (order = hypervisor index, copied from live.dts; AUD = 4) */
+/ {
+	s2mpu-subsys {
+		t2s,open-subsys = "PCIE_GEN2";
+		/* v111: AUD subsystem windows for the ABOX DSP (see exynos-s2mpu.c).
+		 * SFRs, SRAM, timer, sysmmu, mailbox_apm, rmem, slog. */
+		t2s,aud-regions = /bits/ 64 <
+			0x88d800000 0x2800000
+			0x89a800000 0x2800000
+			0x18c50000 0x40000
+			0x18c10000 0x10000
+			0x18e00000 0x15a000
+			0x18ce0000 0x10000
+			0x15500000 0x100000
+			0x18d50000 0x9000>;
+		t2s,open-region = /bits/ 64 <0x92400000 0x1000000>;
+		t2s,g3d-regions = /bits/ 64 <
+			0x80002000 0xeffe000
+			0x8f040000 0xfc0000
+			0x9003a000 0x11c6000
+			0x92200000 0x3e00000
+			0x998b0000 0xe750000
+			0xa8100000 0x10900000
+			0xc1600000 0x200000
+			0xc2000000 0x1000000
+			0xc3080000 0x15b80000
+			0xdd400000 0xb0000
+			0xe1300000 0x4500000
+			0xed000000 0x210000
+			0xed310000 0x1cf0000
+			0xefe60000 0x1a0000
+			0xf1a50000 0x1100000
+			0xf3150000 0x19b0000
+			0xf4b10000 0x54f0000
+			0xfb400000 0x3af0000
+			0xffd00000 0xfe000
+			0x8a0000000 0x10000000
+			0x8bb600000 0xe0600000
+			0x99ca00000 0x1ff000
+			0x9a4a00000 0x39000>;
+		subsystem-num = <13>;
+		subsystem-names = "DPU", "CAMERA", "MFC0", "MFC1", "AUD", "NPUS",
+				  "VPC", "PCIE_GEN2", "VTS", "DIT", "G3D",
+				  "PCIE_GEN4", "DEFAULT";
+	};
+};
+
+/* v27: Bluetooth. BCM4375B1 on UART1 (USI v2, peric1_1 sysreg), gpq0-0..3 = TX/RX/CTS/RTS. Modeled on the debug UART0 node. */
+#define T2S_UART1_CLK_HZ   199400000       /* [GUESS] matches uart0_baud in clk_summary */
+
+/ {
+	aliases {
+		serial1 = &uart1;
+	};
+
+	clk_uart1: clock-uart1 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <T2S_UART1_CLK_HZ>;
+		clock-output-names = "uart1_baud";
+	};
+
+	/* [LIVE] phandle 0x70 in live.dts; UART1 uses usi-offset 0x00 */
+	sysreg_peric1_1: syscon@10721000 {
+		compatible = "samsung,exynos2100-sysreg-peri", "syscon";
+		reg = <0x0 0x10721000 0x0 0x100>;
+	};
+
+	usi_peric1_uart1: usi@108400c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x108400c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peric1_1 0x00>;
+		samsung,mode = <USI_V2_UART>;
+		samsung,clkreq-on;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_uart1>, <&clk_uart1>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		uart1: serial@10840000 {
+			compatible = "samsung,exynos2100-uart", "google,gs101-uart";
+			reg = <0x0 0x10840000 0x0 0xc0>;
+			reg-io-width = <4>;
+			interrupts = <GIC_SPI 533 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk_uart1>, <&clk_uart1>;
+			clock-names = "uart", "clk_uart_baud0";
+			pinctrl-0 = <&uart1_bus>;
+			pinctrl-names = "default";
+			samsung,uart-fifosize = <256>;
+			uart-has-rtscts;
+			status = "okay";
+
+			bluetooth {
+				compatible = "brcm,bcm4345c5";
+				local-bd-address = [ 24 96 02 f5 9f 80 ];
+				/* host-wake IRQ skipped on purpose for the first test */
+				shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
+				device-wakeup-gpios = <&gpp14 0 GPIO_ACTIVE_HIGH>;
+				/* v31+: A2DP needs far more than 115200 baud (~92 kbit/s). hci_bcm downloads the .hcd at 115200, then switches the chip and UART to max-speed. Start at 921600; try 2000000/3000000 only once stable. */
+				max-speed = <921600>;
+			};
+		};
+	};
+};
+
+/* [LIVE] uart1-bus-single: gpq0-0..3, function 2, pull-up */
+&pinctrl_alive {
+	uart1_bus: uart1-bus-pins {
+		samsung,pins = "gpq0-0", "gpq0-1", "gpq0-2", "gpq0-3";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <3>;
+	};
+};
+
+/* v28: vendor cfg_wlanen = gpp12-2 (assumed WL_REG_ON), drive high before BT probes */
+&gpp12 {
+	wl-reg-on-hog {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wl_reg_on";
+	};
+};
+
+/* v29: PCIe ch0 = Wi-Fi (BCM4375). Values from vendor exynos2100.dts pcie@113B0000 / live.dts, see notes sec. 9.
+ * WL_REG_ON (gpp12-2) stays on the v28 gpio-hog (BT needs it high early). PERST# = gpf0-1, CLKREQ = gpf0-0. */
+&pinctrl_hsi1 {
+	pcie0_clkreq: pcie0-clkreq {
+		samsung,pins = "gpf0-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <3>;
+		samsung,pin-drv = <3>;
+		samsung,pin-con-pdn = <3>;
+		samsung,pin-pud-pdn = <3>;
+	};
+};
+
+/ {
+	pcie_wifi: pcie@113b0000 {
+		memory-region = <&wifi_dma>;
+		compatible = "samsung,exynos2100-pcie-wifi";
+		reg = <0x0 0x113b0000 0x0 0x1000>,	/* elbi  */
+		      <0x0 0x113f0000 0x0 0x1000>,	/* dbi   */
+		      <0x0 0x20ffe000 0x0 0x2000>,	/* config (cfg0/cfg1 window) */
+		      <0x0 0x113e0000 0x0 0x1000>,	/* phy   */
+		      <0x0 0x113d0000 0x0 0x1fc>,	/* pcs   */
+		      <0x0 0x11021044 0x0 0x10>,	/* sysreg (HSI1 sysreg +0x1044) */
+		      <0x0 0x11021064 0x0 0x4>;		/* nclk-off control */
+		reg-names = "elbi", "dbi", "config", "phy", "pcs", "sysreg", "nclk";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		bus-range = <0x0 0xff>;
+		linux,pci-domain = <0>;
+		ranges = <0x82000000 0x0 0x20000000 0x0 0x20000000 0x0 0xff0000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 357 4>;		/* GIC_SPI 357, level high (vendor 0x165) */
+		num-lanes = <1>;
+		max-link-speed = <1>;		/* vendor DT: Gen1 target */
+		samsung,pmu-phandle = <&pmu_system_controller>;
+		samsung,pmu-offset = <0x71c>;
+		perst-gpios = <&gpf0 1 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pcie0_clkreq>;
+		status = "okay";
+	};
+};
+
+/ {
+        /* Placeholder only, NOT the real G3D clock. Panfrost needs the first
+         * clock to exist; real CMU-G3D support comes later. */
+        g3d_clk_stub: g3d-clk-stub {
+                compatible = "fixed-clock";
+                #clock-cells = <0>;
+                clock-frequency = <400000000>;
+        };
+
+        /* Mali-G78 r0p1, GPU_ID 0x9202. Vendor IRQs: JOB 339, MMU 340, GPU 338.
+         * No dma-coherent (vendor system-coherency = 0). No power-domains,
+         * no OPP table, so no devfreq. */
+        gpu: gpu@18500000 {
+                compatible = "arm,mali-valhall-jm";
+                reg = <0x0 0x18500000 0x0 0x5000>;
+                interrupts = <GIC_SPI 339 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>;
+                interrupt-names = "job", "mmu", "gpu";
+                clocks = <&g3d_clk_stub>;
+                status = "okay";
+        };
+
+        /* v32: scanout-only DRM driver (drivers/gpu/drm/exynos2100).
+         * DECON0 global regs (SHD_REG_UP_REQ 0x50) + DPP DMA1 (RDMA_BASEADDR_Y8 0x40).
+         * Never touches panel/clocks/power. simple-framebuffer stays as fallback.
+         * v96: third reg = DSIM command window, used ONLY for the vendor
+         * refresh-switch DCS sequence (F0 unlock, 0x60 rate, F7 update, F0 lock)
+         * when KMS switches between the advertised 60/120 Hz modes. */
+        x2100_scanout: display-scanout@19f00000 {
+                compatible = "tom,exynos2100-scanout";
+                reg = <0x0 0x19f00000 0x0 0x100>,
+                      <0x0 0x19cb1000 0x0 0x100>,
+                      <0x0 0x19ec0000 0x0 0x300>;
+                memory-region = <&fb_scanout>;
+                /* measured: SPI 250 = frame-start, SPI 249 = frame-done (both ~60 Hz);
+                 * SPI 248 is silent, SPI 534 is already claimed by another driver */
+                interrupts = <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH>;
+                interrupt-names = "frame-start", "frame-done";
+                status = "okay";
+        };
+};
+
+/* v32 t2s: real UAIF2 BCLK divider (CMU_AUD+0x1834) replaces the fixed-clock stand-in; parent = AUDIF out, assumed 1179.648MHz/3 */
+/ {
+	t2s_audif_parent: t2s-audif-parent {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <393216000>;
+	};
+};
+
+&abox {
+	abox_clk_uaif2_bclk: t2s-uaif2-div@18c01834 {
+		compatible = "samsung,t2s-uaif2-div";
+		reg = <0x0 0x18c01834 0x4>;
+		#clock-cells = <0>;
+		clocks = <&t2s_audif_parent>;
+	};
+};

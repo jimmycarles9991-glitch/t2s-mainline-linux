@@ -6,7 +6,15 @@ CF="--target=aarch64-none-elf -ffreestanding -fno-builtin -fno-pic -fno-pie -mcm
 clang $CF -c stub.S -o stub_s.o
 clang $CF -c stub.c -o stub_c.o
 ld.lld -T stub.ld --no-dynamic-linker -z norelro stub_s.o stub_c.o -o stub.elf
-llvm-objcopy -O binary stub.elf stub.bin
+if command -v llvm-objcopy >/dev/null; then
+	llvm-objcopy -O binary stub.elf stub.bin
+else
+	aarch64-linux-gnu-objcopy -O binary stub.elf stub.bin
+fi
 echo "stub.bin: $(wc -c < stub.bin) bytes"
 # no relocations may remain (position independence check)
-llvm-readelf -r stub_s.o stub_c.o | grep -E 'ABS64|ABS32' || true
+if command -v llvm-readelf >/dev/null; then
+	llvm-readelf -r stub_s.o stub_c.o | grep -E 'ABS64|ABS32' || true
+else
+	aarch64-linux-gnu-readelf -r stub_s.o stub_c.o | grep -E 'ABS64|ABS32' || true
+fi
