@@ -2981,6 +2981,12 @@ sound {
 			0x18ce0000 0x10000
 			0x15500000 0x100000
 			0x18d50000 0x9000>;
+		/* v123: DP ctrl+phy windows under DPU subsystem (docs/DP_OUT.md).
+		 * Opened at subsys_initcall before any DP MMIO; bare access
+		 * hung the boot in v122. Sizes rounded up from stock regs. */
+		t2s,dp-regions = /bits/ 64 <
+			0x10ab0000 0x7000
+			0x10ae0000 0x3000>;
 		t2s,open-region = /bits/ 64 <0x92400000 0x1000000>;
 		t2s,g3d-regions = /bits/ 64 <
 			0x80002000 0xeffe000
