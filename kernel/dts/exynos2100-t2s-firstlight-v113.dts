@@ -3053,12 +3053,13 @@ sound {
 		reg-names = "ctrl", "phy";
 		clocks = <&clk_dp>;
 		clock-names = "aclk";
-		/* v122b: DISABLED - probing this node hung the boot: direct
-		 * MMIO readl to the DP window stalls the interconnect until
-		 * its S2MPU/PD windows are opened (vendor SMC flow, like
-		 * PCIE_GEN2/G3D; DP node is samsung,tzmp). Re-enable only
-		 * after the open flow exists. See docs/DP_OUT.md M1. */
-		status = "disabled";
+		/* v124 stage E: ENABLED for ctrl-only probe reads. The v122
+		 * hang was DPUB being powered down; the s2mpu initcall now
+		 * wakes HSI0/DPUB (stage D flow) and ctrl SYSTEM regs read
+		 * back sane values (VERSION 0x01040110). The phy window
+		 * (second reg) still faults on access - probe driver must
+		 * not touch it. See docs/DP_OUT.md M1. */
+		status = "okay";
 	};
 
 	/* [LIVE] phandle 0x70 in live.dts; UART1 uses usi-offset 0x00 */

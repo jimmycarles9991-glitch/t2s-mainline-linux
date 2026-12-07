@@ -72,14 +72,10 @@ static void t2s_dp_dump_regs(struct t2s_dp *dp, struct seq_file *m)
 			dev_info(dp->dev, "ctrl+0x%02x %-24s = 0x%08x\n",
 				 dp_regs[i].off, line, v);
 	}
-	for (i = 0; i < 8; i++) {
-		u32 v = readl(dp->phy + i * 4);
-
-		if (m)
-			seq_printf(m, "phy+0x%02x = 0x%08x\n", i * 4, v);
-		else
-			dev_info(dp->dev, "phy+0x%02x = 0x%08x\n", i * 4, v);
-	}
+	/* NOTE: the phy window (0x10ae0000) faults on access from
+	 * userspace (SIGBUS) and hangs the interconnect from kernel
+	 * readl (observed v122-class freeze) until its clock/S2MPU
+	 * prerequisites are understood. Do NOT read it here. */
 }
 
 static int t2s_dp_regs_show(struct seq_file *m, void *v)
