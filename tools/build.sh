@@ -412,7 +412,11 @@ scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-haptics.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-gyro.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v88.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dp.fragment
-scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
+# cpufreq PARKED (2026-12-07): built-in registration hangs boot at 0.4s
+# across three attempts (v100, defensive, z3s-pattern late_initcall).
+# Only retry as a module loaded from systemd like z3s (needs
+# CONFIG_MODULES) - do not re-enable built-in without that change.
+# scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
 # v89: no t2s-v84-nodrm.fragment - DRM, Panfrost and the scanout driver stay on.
 \$M olddefconfig
 # v89: DRM/GPU back on (GDM needs /dev/dri). All four must be =y.
@@ -420,7 +424,7 @@ for k in DRM DRM_PANFROST DRM_EXYNOS2100_SCANOUT DRM_UDL; do
   grep -qE "^CONFIG_\$k=y" .config || { echo "FATAL: CONFIG_\$k not enabled (GDM needs /dev/dri)"; grep -nE "CONFIG_(DRM|DRM_PANFROST|DRM_SIMPLEDRM|DRM_EXYNOS2100_SCANOUT|FB_SIMPLE)[= ]" .config; exit 1; }
 done
 grep -qE "^CONFIG_EXYNOS_IOMMU=y" .config || { echo "FATAL: EXYNOS_IOMMU not in .config"; grep -nE "CONFIG_(IOMMU_SUPPORT|EXYNOS_IOMMU|COMPILE_TEST|ARCH_EXYNOS|WERROR)[= ]" .config; exit 1; }
-grep -qE "^CONFIG_CPU_FREQ=y" .config || { echo "FATAL: CONFIG_CPU_FREQ not enabled (cpufreq retry needs it)"; grep -nE "CONFIG_CPU_FREQ" .config | head; exit 1; }
+# (cpufreq FATAL check removed with the park above)
 grep -qE '^CONFIG_INPUT_CS40L2X=y$' .config || { echo "FATAL: INPUT_CS40L2X not enabled"; exit 1; }
 grep -qE '^CONFIG_SND_SOC_SAMSUNG_ABOX=y$' .config || { echo "FATAL: SND_SOC_SAMSUNG_ABOX not enabled"; exit 1; }
 grep -qE '^CONFIG_SND_SOC_EXYNOS2100_MADERA=y$' .config || { echo "FATAL: SND_SOC_EXYNOS2100_MADERA not enabled"; exit 1; }
