@@ -792,6 +792,8 @@ reserved-memory {
 		reg = <0x0 0x10c00000 0x0 0x100>;
 		#phy-cells = <0>;
 		samsung,pmu-syscon = <&pmu_system_controller>;
+		/* v121: MAX77705 charger for OTG VBUS boost in host mode */
+		charger = <&max77705_charger>;
 	};
 
 	/* Hall sensors, [LIVE] stock hall_ic: hall = gpa3-6, certify_hall = gpa0-2, gpios flag 0x01 (active low), both EINT-muxed.
@@ -3042,8 +3044,8 @@ sound {
 				/* host-wake IRQ skipped on purpose for the first test */
 				shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
 				device-wakeup-gpios = <&gpp14 0 GPIO_ACTIVE_HIGH>;
-				/* v31+: A2DP needs far more than 115200 baud (~92 kbit/s). hci_bcm downloads the .hcd at 115200, then switches the chip and UART to max-speed. Start at 921600; try 2000000/3000000 only once stable. */
-				max-speed = <921600>;
+				/* v31+: A2DP needs far more than 115200 baud (~92 kbit/s). hci_bcm downloads the .hcd at 115200, then switches the chip and UART to max-speed. 921600 was stable but A2DP audio glitched at high bitpool; v122 raises to 2000000 (3M if stable). */
+				max-speed = <2000000>;
 			};
 		};
 	};
