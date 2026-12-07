@@ -1891,12 +1891,12 @@ tsp_attn_irq: tsp-attn-irq {
 		pinctrl-names = "default";
 		status = "okay";
 
-		/* v113: torch/flashlight. Stock pins: torch = gpg0-4, flash = gpb5-3 (both active-low). */
+		/* v113: torch/flashlight. Stock pins: torch = gpg0-4, flash = gpb5-3. Polarity flipped to ACTIVE_HIGH in v120 test (v1-v3 active-low stayed dark; bisect if needed). */
 		t2s_s2mpb02_torch: torch@59 {
 			compatible = "t2s,s2mpb02-torch";
 			reg = <0x59>;
-			torch-gpios = <&gpg0 4 GPIO_ACTIVE_LOW>;
-			flash-gpios = <&gpb5 3 GPIO_ACTIVE_LOW>;
+			torch-gpios = <&gpg0 4 GPIO_ACTIVE_HIGH>;
+			flash-gpios = <&gpb5 3 GPIO_ACTIVE_HIGH>;
 			pinctrl-0 = <&torch_gpio>, <&flash_gpio>;
 			pinctrl-names = "default";
 			status = "okay";
