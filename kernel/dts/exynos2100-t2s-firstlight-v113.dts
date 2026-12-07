@@ -3028,6 +3028,28 @@ sound {
 		clock-output-names = "uart1_baud";
 	};
 
+	/* v122: DP aclk fixed-clock stand-in (probe only; real gate is CMU
+	 * clock id 0x2bd per stock DT, no CMU driver in our kernel yet). */
+	clk_dp: clock-dp {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+		clock-output-names = "dp_aclk";
+	};
+
+	/* v122: DisplayPort controller + PHY windows, stock node
+	 * displayport@0x10AB0000 (compatible samsung,exynos-displayport).
+	 * Probe driver only reads SYSTEM_* regs for now (docs/DP_OUT.md). */
+	displayport: displayport@10ab0000 {
+		compatible = "t2s,exynos2100-dp";
+		reg = <0x0 0x10ab0000 0x0 0x6da8>,
+			<0x0 0x10ae0000 0x0 0x263c>;
+		reg-names = "ctrl", "phy";
+		clocks = <&clk_dp>;
+		clock-names = "aclk";
+		status = "okay";
+	};
+
 	/* [LIVE] phandle 0x70 in live.dts; UART1 uses usi-offset 0x00 */
 	sysreg_peric1_1: syscon@10721000 {
 		compatible = "samsung,exynos2100-sysreg-peri", "syscon";

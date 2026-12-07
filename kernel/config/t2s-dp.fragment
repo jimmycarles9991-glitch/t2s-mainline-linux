@@ -1,0 +1,6 @@
+# v122: DP-out work (docs/DP_OUT.md). DisplayLink (UDL) mainline driver as the
+# immediate external-display path over USB host while the native
+# Exynos2100 DP-Alt-Mode port (DECON_OUT_DP + link training + MAX77705 MUIC)
+# is developed. Probe-only native driver is built unconditionally via
+# drivers/gpu/drm/Makefile obj-y in build.sh, no config needed for it.
+CONFIG_DRM_UDL=y
