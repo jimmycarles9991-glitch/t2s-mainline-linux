@@ -4,10 +4,9 @@ CS40L2X, S2MPU/PMU, scanout, PCIe Wi-Fi, UFS cal, boot-time t2s debug drivers).
 
 Base: mainline e767a4ea70a3992c37ed604157d32f0dfbf9b1e3 with kernel/patches/0001-0005 applied.
 Drivers that tools/build.sh copies in from kernel/drivers/ (t2s_acpm_*, t2s_poweroff,
-t2s_s2mps23_keys, t2s_fmp, t2s_s2dos05, t2s_usbphy, t2s_s6e3fab_bl, ufs-e2100-drv)
+t2s_s2mps23_keys, t2s_fmp, t2s_s2dos05, t2s_usbphy, t2s_s6e3fab_bl, t2s_s2mps23_ldo25,
+t2s_s2mpb02_torch, ufs-e2100-drv)
 are NOT in this patch; the build copies them itself.
-
-Apply after 0001-0005:  patch -p1 < 0100-t2s-intree.patch
 
 diff --git a/drivers/Kconfig b/drivers/Kconfig
 index f2bed2dde..85faaea13 100644
@@ -37696,6 +37695,15 @@ index 874d05f4b..bc099ca2a 100644
  
  	ret = iommu_device_sysfs_add(&data->iommu, &pdev->dev, NULL,
  				     dev_name(data->sysmmu));
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+index a68244bd5..07ff69dc2 100644
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -127,3 +127,4 @@ obj-y					+= blink/
+ 
+ # Simatic LED drivers
+ obj-y					+= simatic/
++obj-y += t2s_s2mpb02_torch.o
 diff --git a/drivers/mfd/max77705.c b/drivers/mfd/max77705.c
 index f8df9201b..ce1eb92cc 100644
 --- a/drivers/mfd/max77705.c
@@ -38437,14 +38445,15 @@ index cbf3ac9c3..501df1e12 100644
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		ret = regmap_read(map, MAX17042_MinMaxVolt, &data);
 diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
-index 5a764cec8..6e0b8a466 100644
+index 5a764cec8..45bad184c 100644
 --- a/drivers/regulator/Makefile
 +++ b/drivers/regulator/Makefile
-@@ -220,3 +220,4 @@ obj-$(CONFIG_REGULATOR_WM8400) += wm8400-regulator.o
+@@ -220,3 +220,5 @@ obj-$(CONFIG_REGULATOR_WM8400) += wm8400-regulator.o
  obj-$(CONFIG_REGULATOR_WM8994) += wm8994-regulator.o
  
  ccflags-$(CONFIG_REGULATOR_DEBUG) += -DDEBUG
 +obj-y += t2s_s2dos05.o
++obj-y += t2s_s2mps23_ldo25.o
 diff --git a/drivers/sensorhub/brcm/Kconfig b/drivers/sensorhub/brcm/Kconfig
 new file mode 100755
 index 000000000..90d35f0a6
@@ -103225,10 +103234,10 @@ index 000000000..b1ba83ae2
 +}
 diff --git a/drivers/sensorhub/brcm/ssp_dev.c b/drivers/sensorhub/brcm/ssp_dev.c
 new file mode 100755
-index 000000000..f9e0faf0e
+index 000000000..172f4ae78
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/ssp_dev.c
-@@ -0,0 +1,1344 @@
+@@ -0,0 +1,1360 @@
 +/*
 + *  Copyright (C) 2012, Samsung Electronics Co. Ltd. All Rights Reserved.
 + *
@@ -103245,6 +103254,7 @@ index 000000000..f9e0faf0e
 + */
 +#include "ssp.h"
 +#include <linux/of.h>
++#include <linux/regulator/consumer.h>
 +#ifdef CONFIG_OF
 +#include <linux/of_gpio.h>
 +#endif
@@ -103702,8 +103712,23 @@ index 000000000..f9e0faf0e
 +	if (of_property_read_string(np, "ssp-vdd-mcu-1p8", &data->vdd_mcu_1p8_name)) {
 +		data->regulator_vdd_mcu_1p8 = NULL;
 +	} else {
-+		data->regulator_vdd_mcu_1p8 = regulator_get(NULL, data->vdd_mcu_1p8_name);
++		/*
++		 * Get the hub supply via the DT supply phandle
++		 * (vdd-mcu-1p8-supply) instead of by name: the provider
++		 * (t2s_s2mps23_ldo25, child of acpm_ipc) probes after this
++		 * SPI device, and a name-based get would cache the dummy
++		 * regulator forever (hub stays powered down, every
++		 * ADD_SENSOR instruction fails). The phandle form returns
++		 * -EPROBE_DEFER until the provider has registered.
++		 */
++		/* NB: data->spi is not set yet at parse time; use the dev
++		 * passed to ssp_parse_dt (the SPI device).
++		 */
++		data->regulator_vdd_mcu_1p8 =
++			regulator_get(dev, "vdd-mcu-1p8");
 +		if (IS_ERR(data->regulator_vdd_mcu_1p8)) {
++			if (PTR_ERR(data->regulator_vdd_mcu_1p8) == -EPROBE_DEFER)
++				return -EPROBE_DEFER;
 +			pr_err("[SSP]: failed to get reulator %s ret: %ld\n",
 +					data->vdd_mcu_1p8_name, PTR_ERR(data->regulator_vdd_mcu_1p8));
 +			data->regulator_vdd_mcu_1p8 = NULL;
@@ -106152,10 +106177,10 @@ index 000000000..9985f311f
 +#endif
 diff --git a/drivers/sensorhub/brcm/ssp_iio.c b/drivers/sensorhub/brcm/ssp_iio.c
 new file mode 100755
-index 000000000..7c57e4c13
+index 000000000..fb6f6db43
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/ssp_iio.c
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,975 @@
 +/*
 + *  Copyright (C) 2012, Samsung Electronics Co. Ltd. All Rights Reserved.
 + *
@@ -106270,6 +106295,57 @@ index 000000000..7c57e4c13
 +	},
 +};
 +
++/* Expose accelerometer samples as normal IIO X/Y/Z channels + timestamp.
++ * The wire sample is three s16 values (SSP report_data_len = 6).
++ */
++static const struct iio_chan_spec accel_iio_channels[] = {
++	{
++		.type = IIO_ACCEL,
++		.modified = 1,
++		.channel2 = IIO_MOD_X,
++		.channel = 0,
++		.scan_index = 0,
++		.scan_type = IIO_ST('s', 16, 16, 0),
++	}, {
++		.type = IIO_ACCEL,
++		.modified = 1,
++		.channel2 = IIO_MOD_Y,
++		.channel = 1,
++		.scan_index = 1,
++		.scan_type = IIO_ST('s', 16, 16, 0),
++	}, {
++		.type = IIO_ACCEL,
++		.modified = 1,
++		.channel2 = IIO_MOD_Z,
++		.channel = 2,
++		.scan_index = 2,
++		.scan_type = IIO_ST('s', 16, 16, 0),
++	}, {
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = IIO_ST('s', 64, 64, 0),
++	},
++};
++
++/* Expose ambient light as a normal IIO illuminance channel + timestamp.
++ * The SSP light sample is a packed struct whose first field is lux (u32).
++ */
++static const struct iio_chan_spec light_iio_channels[] = {
++	{
++		.type = IIO_LIGHT,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.channel = -1,
++		.scan_index = 0,
++		.scan_type = IIO_ST('u', 32, 32, 0),
++	}, {
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 1,
++		.scan_type = IIO_ST('s', 64, 64, 0),
++	},
++};
++
 +int initialize_iio_buffer_and_device(struct iio_dev *indio_dev, struct ssp_data *data, int bytes)
 +{
 +	int iRet = 0;
@@ -106376,6 +106452,32 @@ index 000000000..7c57e4c13
 +void report_iio_data(struct ssp_data *data, int type, struct sensor_value *sensor_data)
 +{
 +	memcpy(&data->buf[type], sensor_data, sensors_info[type].get_data_len);
++	if (type == ACCELEROMETER_SENSOR) {
++		/* IIO aligns the 64-bit timestamp after the three 16-bit axes. */
++		struct {
++			s16 xyz[3];
++			s16 padding;
++			u64 timestamp;
++		} accel_sample = { };
++
++		memcpy(accel_sample.xyz, &data->buf[type],
++		       sensors_info[type].report_data_len);
++		accel_sample.timestamp = sensor_data->timestamp;
++		iio_push_to_buffers(data->indio_dev[type], &accel_sample);
++		return;
++	}
++	if (type == LIGHT_SENSOR || type == UNCAL_LIGHT_SENSOR) {
++		struct {
++			u32 lux;
++			u32 padding;
++			u64 timestamp;
++		} light_sample = { };
++
++		light_sample.lux = data->buf[type].light_t.lux;
++		light_sample.timestamp = sensor_data->timestamp;
++		iio_push_to_buffers(data->indio_dev[type], &light_sample);
++		return;
++	}
 +	if (type == GYROSCOPE_SENSOR) {
 +		/* IIO aligns the 64-bit timestamp after the three 32-bit axes. */
 +		struct {
@@ -106954,6 +107056,17 @@ index 000000000..7c57e4c13
 +static int ssp_read_raw(struct iio_dev *indio_dev, struct iio_chan_spec const *chan,
 +		int *val, int *val2, long mask)
 +{
++	struct ssp_data *data = iio_device_get_drvdata(indio_dev);
++	int i;
++
++	if (mask == IIO_CHAN_INFO_RAW && chan->type == IIO_LIGHT && data) {
++		for (i = 0; i < SENSOR_MAX; i++) {
++			if (data->indio_dev[i] == indio_dev) {
++				*val = (int)data->buf[i].light_t.lux;
++				return IIO_VAL_INT;
++			}
++		}
++	}
 +	return 0;
 +}
 +
@@ -107004,10 +107117,20 @@ index 000000000..7c57e4c13
 +				indio_dev->channels = indio_file_manager_channels;
 +			else if (index == GYROSCOPE_SENSOR)
 +				indio_dev->channels = gyro_iio_channels;
++			else if (index == ACCELEROMETER_SENSOR)
++				indio_dev->channels = accel_iio_channels;
++			else if (index == LIGHT_SENSOR ||
++				 index == UNCAL_LIGHT_SENSOR)
++				indio_dev->channels = light_iio_channels;
 +			else
 +				indio_dev->channels = &indio_channels[index];
 +			indio_dev->num_channels = index == GYROSCOPE_SENSOR ?
-+				ARRAY_SIZE(gyro_iio_channels) : 1;
++				ARRAY_SIZE(gyro_iio_channels) :
++				index == ACCELEROMETER_SENSOR ?
++				ARRAY_SIZE(accel_iio_channels) :
++				(index == LIGHT_SENSOR ||
++				 index == UNCAL_LIGHT_SENSOR) ?
++				ARRAY_SIZE(light_iio_channels) : 1;
 +			indio_dev->modes = INDIO_DIRECT_MODE;
 +
 +			//iRet = initialize_iio_buffer_and_device(indio_dev, data, data_size / BITS_PER_BYTE);
@@ -107035,10 +107158,10 @@ index 000000000..7c57e4c13
 +}
 diff --git a/drivers/sensorhub/brcm/ssp_iio.h b/drivers/sensorhub/brcm/ssp_iio.h
 new file mode 100755
-index 000000000..04affb9fd
+index 000000000..52a18947c
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/ssp_iio.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,49 @@
 +/*
 + *  Copyright (C) 2015, Samsung Electronics Co. Ltd. All Rights Reserved.
 + *
@@ -107079,6 +107202,10 @@ index 000000000..04affb9fd
 +struct sensor_value;
 +
 +void report_sensor_data(struct ssp_data *, int, struct sensor_value *);
++void ssp_enable(struct ssp_data *data, bool enable);
++void enable_sensor(struct ssp_data *data, int iSensorType, int64_t dNewDelay);
++int ssp_remove_sensor(struct ssp_data *data, unsigned int uChangedSensor,
++		      u64 uNewEnable);
 +int initialize_indio_dev(struct ssp_data *data);
 +void remove_indio_dev(struct ssp_data *data);
 +short thermistor_rawToTemperature(struct ssp_data *data, int type, s16 raw);
@@ -107086,10 +107213,10 @@ index 000000000..04affb9fd
 +#endif
 diff --git a/drivers/sensorhub/brcm/ssp_iio_ring.c b/drivers/sensorhub/brcm/ssp_iio_ring.c
 new file mode 100755
-index 000000000..668dab088
+index 000000000..dd52ba4cf
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/ssp_iio_ring.c
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,124 @@
 +// SPDX-License-Identifier: GPL-2.0
 +#include <linux/errno.h>
 +#include <linux/iio/buffer.h>
@@ -107097,18 +107224,97 @@ index 000000000..668dab088
 +#include <linux/iio/iio.h>
 +#include <linux/iio/kfifo_buf.h>
 +
++#include "ssp_iio.h"
++
++/*
++ * The SSP hub only streams a sensor after an ADD_SENSOR instruction
++ * (ssp_sysfs.c enable_sensor()), which the stock Android HAL sent from
++ * its sysfs enable path. Standard IIO consumers (iio-sensor-proxy,
++ * iio_generic_buffer) instead expect data to flow once the buffer is
++ * enabled, so postenable/predisable do the hub enable/remove here.
++ */
++static int ssp_iio_find_type(struct iio_dev *indio_dev,
++			     struct ssp_data **data_out)
++{
++	struct ssp_data *data = iio_device_get_drvdata(indio_dev);
++	int i;
++
++	if (!data)
++		return -ENODEV;
++
++	for (i = 0; i < SENSOR_MAX; i++) {
++		if (data->indio_dev[i] == indio_dev) {
++			*data_out = data;
++			return i;
++		}
++	}
++	return -ENODEV;
++}
++
 +static int ssp_iio_preenable(struct iio_dev *indio_dev)
 +{
 +	return 0;
 +}
 +
++static int ssp_iio_postenable(struct iio_dev *indio_dev)
++{
++	struct ssp_data *data;
++	int type, ret = 0;
++	int64_t delay;
++
++	type = ssp_iio_find_type(indio_dev, &data);
++	if (type < 0)
++		return 0;	/* meta/scontext/file_manager devices: no hub sensor */
++
++	delay = data->adDelayBuf[type] ? data->adDelayBuf[type] : 100000000LL;
++
++	/* Power the hub MCU first: the stock boot flow enables the
++	 * vdd_mcu_1p8 regulator (LDO25) and clears bSspShutdown via the
++	 * BBD ready work; make sure both happened before ADD_SENSOR.
++	 */
++	if (data->regulator_vdd_mcu_1p8 &&
++	    !regulator_is_enabled(data->regulator_vdd_mcu_1p8)) {
++		ret = regulator_enable(data->regulator_vdd_mcu_1p8);
++		if (ret)
++			return ret;
++	}
++	ssp_enable(data, true);
++
++	mutex_lock(&data->enable_mutex);
++	atomic64_set(&data->aSensorEnable,
++		     atomic64_read(&data->aSensorEnable) | (1ULL << type));
++	if (data->aiCheckStatus[type] != RUNNING_SENSOR_STATE)
++		data->aiCheckStatus[type] = ADD_SENSOR_STATE;
++	enable_sensor(data, type, delay);
++	if (data->aiCheckStatus[type] != RUNNING_SENSOR_STATE)
++		ret = -EIO;
++	mutex_unlock(&data->enable_mutex);
++
++	return ret;
++}
++
 +static int ssp_iio_predisable(struct iio_dev *indio_dev)
 +{
++	struct ssp_data *data;
++	u64 new_enable;
++	int type;
++
++	type = ssp_iio_find_type(indio_dev, &data);
++	if (type < 0)
++		return 0;
++
++	mutex_lock(&data->enable_mutex);
++	new_enable = atomic64_read(&data->aSensorEnable) & ~(1ULL << type);
++	ssp_remove_sensor(data, type, new_enable);
++	atomic64_set(&data->aSensorEnable, new_enable);
++	mutex_unlock(&data->enable_mutex);
++
 +	return 0;
 +}
 +
 +static const struct iio_buffer_setup_ops ssp_iio_ring_setup_ops = {
 +	.preenable = ssp_iio_preenable,
++	.postenable = ssp_iio_postenable,
 +	.predisable = ssp_iio_predisable,
 +};
 +
@@ -109669,7 +109875,7 @@ index 000000000..977f25e53
 +
 diff --git a/drivers/sensorhub/brcm/ssp_sysfs.c b/drivers/sensorhub/brcm/ssp_sysfs.c
 new file mode 100755
-index 000000000..6c6782e90
+index 000000000..1c515d21e
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/ssp_sysfs.c
 @@ -0,0 +1,1654 @@
@@ -109761,7 +109967,7 @@ index 000000000..6c6782e90
 +	return dMsDelay;
 +}
 +
-+static void enable_sensor(struct ssp_data *data,
++void enable_sensor(struct ssp_data *data,
 +	int iSensorType, int64_t dNewDelay)
 +{
 +	u8 uBuf[9];
@@ -109912,7 +110118,7 @@ index 000000000..6c6782e90
 +/* SSP data enable function                                              */
 +/*************************************************************************/
 +
-+static int ssp_remove_sensor(struct ssp_data *data,
++int ssp_remove_sensor(struct ssp_data *data,
 +	unsigned int uChangedSensor, u64 uNewEnable)
 +{
 +	u8 uBuf[4];

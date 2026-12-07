@@ -1529,6 +1529,19 @@ tsp_attn_irq: tsp-attn-irq {
 			poll-interval-ms = <50>;
 			wakeup-source;
 		};
+
+		/* v113: S2MPS23 LDO25 = sensorhub MCU supply (stock: ssp-vdd-mcu-1p8). */
+		vdd_mcu_1p8: vdd-mcu-1p8 {
+			compatible = "t2s,s2mps23-ldo25";
+			acpm-channel = <2>;
+			pmic-type = <1>;
+			pmic-chan = <0>;
+			regulator-name = "vdd_mcu_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-ramp-delay = <12000>;
+			regulator-boot-on;
+		};
 	};
 
         /* v19: peric0 sysreg. USI SW_CONF for hsi2c8 is at +0x24 ([LIVE] samsung,usi-offset in the stock DT). */
@@ -2002,6 +2015,7 @@ tsp_attn_irq: tsp-attn-irq {
 				ssp-batch-wake-irq = <&gpa0 5 0>;
 				ssp-shub-int = <&gpa4 0 0>;
 				ssp-vdd-mcu-1p8 = "vdd_mcu_1p8";
+				vdd-mcu-1p8-supply = <&vdd_mcu_1p8>;
 			};
 		};
 	};
