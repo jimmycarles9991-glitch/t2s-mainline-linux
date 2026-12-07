@@ -1,4 +1,8 @@
 #!/bin/sh
+# v123:=v122 + panel blank fix (scanout): DISPOFF on pipe disable/shutdown,
+#       DISPON on enable (vendor s6e3fab seq). Stops white/green flash of
+#       the stale bootloader buffer on blank/suspend/poweroff. Also DPU
+#       S2MPU dp-regions open (DP-out stage A, node still disabled).
 # v122:=v121 + DP-out milestone 1 (docs/DP_OUT.md): displayport@10ab0000
 #       node (stock ctrl+phy windows) + read-only probe driver
 #       t2s_dp_probe (dumps SYSTEM_* regs, no writes); DTS also carries
