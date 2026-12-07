@@ -44,7 +44,7 @@ tree and dumps used while developing.
 | Thermal | working | Exynos TMU thermal sensors/zones |
 | Haptics | working | CS40L2X haptics driver + firmware (packed in the initramfs) |
 | Gyroscope / sensors | working | sensorhub IIO devices (gyro/accel/etc.) |
-| Torch/flashlight | in progress | S2MPB02 torch driver (`kernel/drivers/s2mpb02-flash/`, DTS v113, brightness 0–15) — built in v120, awaiting on-device test |
+| Torch/flashlight (rear LED) | working | S2MPB02 torch driver (`kernel/drivers/s2mpb02-flash/`, DTS v113, brightness 0–15 = 0–300 mA/channel, BB buck enabled at probe) |
 | Audio (ABOX Calliope DSP) | in progress | DSP firmware loads and the front-end was brought up; back-end graph still faults at DSP "Go processing" — see `docs/AUDIO_STATUS.md` |
 | CPU DVFS | not yet | ACPM cpufreq experiment hung at boot and was removed (v101); clusters run at fixed boot clocks |
 | Modem, cameras | not done | — |
