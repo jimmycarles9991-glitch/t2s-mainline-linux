@@ -39,6 +39,7 @@ tree and dumps used while developing.
 | Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
 | Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
 | Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment` |
+| Charging (USB-PD) | working | MAX77705 charger + max17042 fuel gauge (`CONFIG_CHARGER_MAX77705=y` in `kernel/config/t2s-v21.fragment`), AICL input-current adaptation — 17W PD charging observed |
 | Audio (ABOX Calliope DSP) | in progress | DSP firmware loads and the front-end was brought up; back-end graph still faults at DSP "Go processing" — see `docs/AUDIO_STATUS.md` |
 | CPU DVFS | not yet | ACPM cpufreq experiment hung at boot and was removed (v101); clusters run at fixed boot clocks |
 | Modem, cameras | not done | — |
