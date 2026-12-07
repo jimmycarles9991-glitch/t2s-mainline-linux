@@ -97,5 +97,11 @@ umount /mnt/android-data 2>/dev/null
 kexec -e
 KE
 chmod 755 $R/usr/local/sbin/kexec-boot
+# t2s: raise charger input/charge-current limits on every attach event
+# (mainline max77705 driver defaults to 500mA ICL / 450mA CC; the PDIC
+# negotiates up to 15V PPS but nothing tells the charger to use it).
+cat > $R/etc/udev/rules.d/99-t2s-fastcharge.rules <<'FC'
+SUBSYSTEM=="power_supply", KERNEL=="max77705-charger", ATTR{status}=="Charging", RUN+="/bin/sh -c \"echo 2000000 > /sys/class/power_supply/max77705-charger/input_current_limit; echo 2000000 > /sys/class/power_supply/max77705-charger/constant_charge_current\""
+FC
 touch /go
 echo "ready: /go created"
