@@ -190,22 +190,31 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	dev_info(&i2c->dev, "MUIC present HW_REV=0x%02x FW=0x%02x.%02x\n", ret,
 		 t2s_muic_read(m, MUIC_FW_REV), t2s_muic_read(m, MUIC_FW_MINOR));
 
-	/* Vendor MFD/USBC init interrupt masks (REG_*_INT_M_INIT). */
+	/* Vendor init masks: MFD stage (REG_*_INT_M_INIT) then USBC
+	 * probe final PD_M=0x1C / VDM_M=0xFF. */
 	i2c_smbus_write_byte_data(i2c, MUIC_UIC_INT_M, 0x04);
 	i2c_smbus_write_byte_data(i2c, MUIC_CC_INT_M, 0x20);
-	i2c_smbus_write_byte_data(i2c, MUIC_PD_INT_M, 0x00);
-	i2c_smbus_write_byte_data(i2c, MUIC_VDM_INT_M, 0xF0);
+	i2c_smbus_write_byte_data(i2c, MUIC_PD_INT_M, 0x1C);
+	i2c_smbus_write_byte_data(i2c, MUIC_VDM_INT_M, 0xFF);
 	t2s_muic_dump_status(m, "after-intm-init:");
 
-	/* Phase 2a: ask the MUIC firmware to start alternate-mode
-	 * discovery (vendor OPCODE_SET_ALTERNATEMODE, mode START).
-	 * FW responses/requests are captured by the poll loop. */
+	/* Phase 2b: vendor max77705_init_opcode(reset=1) sequence:
+	 * CCCTRL1_W (op_ctrl1_w = SrcSnk|SnkSrc|DetEn|DbgEn|AudEn = 0x1F),
+	 * SET_ALTERNATEMODE START, ENABLE_DETECTING_SHORT 0x07.
+	 * (auto_vbus factory opcode skipped - not needed for DP.) */
 	{
+		u8 ccctrl1 = 0x1f;
 		u8 mode = MUIC_ALTERNATE_MODE_START;
+		u8 detect_short = 0x07;
 
+		ret = t2s_muic_opcode_write(m, 0x0c /*CCCTRL1_W*/, &ccctrl1, 1);
+		dev_info(&i2c->dev, "CCCTRL1_W(0x1f) ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OPCODE_SET_ALTERNATEMODE,
 					    &mode, 1);
 		dev_info(&i2c->dev, "SET_ALTERNATEMODE ret %d\n", ret);
+		ret = t2s_muic_opcode_write(m, 0x56 /*ENABLE_DETECTING_SHORT*/,
+					    &detect_short, 1);
+		dev_info(&i2c->dev, "ENABLE_DETECTING_SHORT ret %d\n", ret);
 	}
 
 	dbg = debugfs_create_dir("t2s-muic", NULL);
