@@ -38,8 +38,12 @@ tree and dumps used while developing.
 | Touch (S2DOS05) | working | display sub-PMIC LDOs on the second I2C/USI bus |
 | Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
 | Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
-| Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment` |
+| Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment`; **audio-out works** via PipeWire A2DP (bypasses the ABOX DSP) |
 | Charging (USB-PD) | working | MAX77705 charger + max17042 fuel gauge (`CONFIG_CHARGER_MAX77705=y` in `kernel/config/t2s-v21.fragment`), AICL input-current adaptation — 17W PD charging observed |
+| Suspend/resume | working | power button suspends via logind (`HandlePowerKey=suspend`), wakes on press |
+| Thermal | working | Exynos TMU thermal sensors/zones |
+| Haptics | working | CS40L2X haptics driver + firmware (packed in the initramfs) |
+| Gyroscope / sensors | working | sensorhub IIO devices (gyro/accel/etc.) |
 | Audio (ABOX Calliope DSP) | in progress | DSP firmware loads and the front-end was brought up; back-end graph still faults at DSP "Go processing" — see `docs/AUDIO_STATUS.md` |
 | CPU DVFS | not yet | ACPM cpufreq experiment hung at boot and was removed (v101); clusters run at fixed boot clocks |
 | Modem, cameras | not done | — |
