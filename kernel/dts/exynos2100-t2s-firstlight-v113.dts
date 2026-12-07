@@ -3044,8 +3044,8 @@ sound {
 				/* host-wake IRQ skipped on purpose for the first test */
 				shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
 				device-wakeup-gpios = <&gpp14 0 GPIO_ACTIVE_HIGH>;
-				/* v31+: A2DP needs far more than 115200 baud (~92 kbit/s). hci_bcm downloads the .hcd at 115200, then switches the chip and UART to max-speed. 921600 was stable but A2DP audio glitched at high bitpool; v122 raises to 2000000 (3M if stable). */
-				max-speed = <2000000>;
+				/* v31+: A2DP needs far more than 115200 baud (~92 kbit/s). hci_bcm downloads the .hcd at 115200, then switches the chip and UART to max-speed. 921600 stable but glitchy; 2000000 better but occasional glitches remain (RF/coexistence floor suspected); v123 tries 3000000. */
+				max-speed = <3000000>;
 			};
 		};
 	};
