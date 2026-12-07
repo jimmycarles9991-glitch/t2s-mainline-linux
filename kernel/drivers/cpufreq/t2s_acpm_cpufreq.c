@@ -185,7 +185,14 @@ err:
 	platform_device_unregister(t2s_cpufreq_pdev);
 	return ret;
 }
-late_initcall(t2s_cpufreq_module_init);
+static void __exit t2s_cpufreq_module_exit(void)
+{
+	cpufreq_unregister_driver(&t2s_cpufreq_driver);
+	platform_device_unregister(t2s_cpufreq_pdev);
+}
+
+module_init(t2s_cpufreq_module_init);
+module_exit(t2s_cpufreq_module_exit);
 
 MODULE_DESCRIPTION("Exynos2100 ACPM cpufreq driver (t2s)");
 MODULE_LICENSE("GPL");

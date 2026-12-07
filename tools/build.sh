@@ -392,7 +392,7 @@ grep -q t2s_s2mps23_ldo25 drivers/regulator/Makefile || echo "obj-y += t2s_s2mps
 grep -q t2s_s6e3fab_bl drivers/video/backlight/Makefile || echo "obj-y += t2s_s6e3fab_bl.o" >> drivers/video/backlight/Makefile
 grep -q t2s_s2mpb02_torch drivers/leds/Makefile || echo "obj-y += t2s_s2mpb02_torch.o" >> drivers/leds/Makefile
 grep -q t2s_dp_probe drivers/gpu/drm/Makefile || echo "obj-y += t2s_dp_probe.o" >> drivers/gpu/drm/Makefile
-grep -q t2s_acpm_cpufreq drivers/cpufreq/Makefile || echo 'obj-\$(CONFIG_CPU_FREQ) += t2s_acpm_cpufreq.o' >> drivers/cpufreq/Makefile
+grep -q t2s_acpm_cpufreq drivers/cpufreq/Makefile || echo 'obj-m += t2s_acpm_cpufreq.o' >> drivers/cpufreq/Makefile
 grep -q t2s_max77705_muic drivers/soc/samsung/Makefile || echo "obj-y += t2s_max77705_muic.o" >> drivers/soc/samsung/Makefile
 grep -q t2s_acpm_peek drivers/firmware/Makefile || echo "obj-y += t2s_acpm_peek.o" >> drivers/firmware/Makefile
 grep -q t2s_usbphy drivers/phy/Makefile || echo 'obj-\$(CONFIG_GENERIC_PHY) += t2s_usbphy.o' >> drivers/phy/Makefile
@@ -414,11 +414,9 @@ scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-haptics.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-gyro.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v88.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dp.fragment
-# cpufreq PARKED (2026-12-07): built-in registration hangs boot at 0.4s
-# across three attempts (v100, defensive, z3s-pattern late_initcall).
-# Only retry as a module loaded from systemd like z3s (needs
-# CONFIG_MODULES) - do not re-enable built-in without that change.
-# scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
+# cpufreq as MODULE (z3s pattern): built-in registration hung boot at
+# 0.4s across three attempts; load .ko from systemd instead.
+scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
 # v89: no t2s-v84-nodrm.fragment - DRM, Panfrost and the scanout driver stay on.
 \$M olddefconfig
 # v89: DRM/GPU back on (GDM needs /dev/dri). All four must be =y.
@@ -431,9 +429,12 @@ grep -qE '^CONFIG_INPUT_CS40L2X=y$' .config || { echo "FATAL: INPUT_CS40L2X not 
 grep -qE '^CONFIG_SND_SOC_SAMSUNG_ABOX=y$' .config || { echo "FATAL: SND_SOC_SAMSUNG_ABOX not enabled"; exit 1; }
 grep -qE '^CONFIG_SND_SOC_EXYNOS2100_MADERA=y$' .config || { echo "FATAL: SND_SOC_EXYNOS2100_MADERA not enabled"; exit 1; }
 grep -qE '^CONFIG_SND_SOC_CS35L41_I2C=y$' .config || { echo "FATAL: SND_SOC_CS35L41_I2C not enabled"; exit 1; }
+export KBUILD_MODPOST_WARN=1
 \$M -k -j"\$(nproc)" Image
 cp arch/arm64/boot/Image ../artifacts/Image.tmp
 mv -f ../artifacts/Image.tmp ../artifacts/Image
+\$M modules
+cp drivers/cpufreq/t2s_acpm_cpufreq.ko ../artifacts/
 gcc -E -nostdinc -undef -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes \\
   ../kernel/dts/exynos2100-t2s-firstlight-v113.dts | dtc -I dts -O dtb -o ../$DTB -
 IN
