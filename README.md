@@ -3,7 +3,8 @@
 A hand-built Arch Linux ARM system on a custom mainline kernel running on the
 Samsung Galaxy S21+ (SM-G996B, codename `t2s`, Exynos 2100). It boots to a
 GPU-accelerated desktop with internal UFS storage, multi-touch, Wi-Fi, and USB
-networking/SSH as the recovery path. Audio (ABOX Calliope DSP) is in progress.
+networking/SSH as the recovery path. Bluetooth audio-out works; onboard
+(ABOX Calliope DSP) audio is in progress.
 
 This repository is the reproducible, shareable subset of that project: the
 drivers, patches, device tree, kernel config fragments, build and flash
@@ -25,12 +26,17 @@ tree and dumps used while developing.
 
 <p align="center"><em>Click to enlarge. Left: fastfetch + GNOME Resources. Right: Displays — 60/120 Hz switching. Full-resolution originals are in <code>docs/screenshots/</code>.</em></p>
 
+## Download
+
+Latest release: **[v123](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v123)** — `bootlinux.img` + checksum.
+Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing rootfs installs keep their userspace config.
+
 ## What works
 
 | Subsystem | Status | Key to making it work |
 | --- | --- | --- |
 | Mainline boot to Arch Linux ARM (systemd) | working | custom kernel + s21stub-packaged boot image + initramfs |
-| Display (60/120 Hz switching) | working | Exynos2100 scanout driver over the bootloader-lit DSIM, vendor DCS rate sequences |
+| Display (60/120 Hz switching) | working | Exynos2100 scanout driver over the bootloader-lit DSIM, vendor DCS rate sequences; full vendor panel sleep/display-on sequences on blank/suspend (a bug that queued a bogus 48 Hz config at shutdown — white/green flash — is fixed) |
 | Brightness | working | `s6e3fab-bl` backlight driver, vendor DBV table over DSIM command registers |
 | GPU (Mali-G78) | working | Panfrost + Mesa G78 model (see `mesa/`), `/dev/dri` required for Wayland |
 | Onboard UFS root/storage | working | custom `ufs-e2100` host driver (`kernel/drivers/ufs/`) |
@@ -40,12 +46,13 @@ tree and dumps used while developing.
 | Touch (S2DOS05) | working | display sub-PMIC LDOs on the second I2C/USI bus |
 | Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
 | Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
-| Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment`; **audio-out works** via PipeWire A2DP (bypasses the ABOX DSP) |
+| Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment`; **audio-out works glitch-free** via PipeWire A2DP (bypasses the ABOX DSP) — the HOST_WAKE_BT line (gpa2-3) is wired like stock, which fixed periodic A2DP stutter |
 | Charging (USB-PD) | working | MAX77705 charger + max17042 fuel gauge (`CONFIG_CHARGER_MAX77705=y` in `kernel/config/t2s-v21.fragment`), AICL input-current adaptation — 17W PD charging observed |
 | Suspend/resume | working | power button suspends via logind (`HandlePowerKey=suspend`), wakes on press |
 | Thermal | working | Exynos TMU thermal sensors/zones |
 | Haptics | working | CS40L2X haptics driver + firmware (packed in the initramfs) |
-| Gyroscope / sensors | working | sensorhub IIO devices (gyro/accel/etc.) |
+| Gyroscope / sensors | in progress | sensorhub MCU (BCM47755) is powered via the S2MPS23 LDO25 (`vdd_mcu_1p8`) regulator and gyro/accel/light IIO channels exist, but the BBD application patch download isn't implemented yet, so samples don't flow |
+| DisplayPort-out (USB-C Alt Mode) | in progress | mainline DP bring-up started (`docs/DP_OUT.md`): DT node + read-only probe; needs the vendor PD/S2MPU-open flow before any MMIO. DisplayLink dongles work today via the UDL driver over USB host |
 | Torch/flashlight (rear LED) | working | S2MPB02 torch driver (`kernel/drivers/s2mpb02-flash/`, DTS v113, brightness 0–15 = 0–300 mA/channel, BB buck enabled at probe) |
 | Audio (ABOX Calliope DSP) | in progress | DSP firmware loads and the front-end was brought up; back-end graph still faults at DSP "Go processing" — see `docs/AUDIO_STATUS.md` |
 | CPU DVFS | not yet | ACPM cpufreq experiment hung at boot and was removed (v101); clusters run at fixed boot clocks |
@@ -59,7 +66,7 @@ kernel/
   patches/             Kernel source deltas applied by the build (0001-0005 small fixes, plus 0100-t2s-intree.patch:
                        the working-tree delta — ABOX audio, sensorhub, sec_input touch, CS40L2X, S2MPU, scanout, PCIe Wi-Fi)
   config/              Kernel config fragments merged by tools/build.sh (t2s.fragment + per-version fragments)
-  dts/                 Device tree: exynos2100-t2s-firstlight-v112.dts (current) and v111
+  dts/                 Device tree: exynos2100-t2s-firstlight-v113.dts (current)
   drivers/
     acpm-pmic/         ACPM mailbox drivers: PMIC RTC, PMIC peek, power-off, PMIC power key, SMC trigger
     regulator-s2dos05/ S2DOS05 display sub-PMIC regulator (touch power)
@@ -83,7 +90,7 @@ See [`docs/build-and-flash.md`](docs/build-and-flash.md). The short version:
 ```sh
 # clone a mainline tree into linux/ (see docs/build-and-flash.md for the exact base)
 ./tools/build.sh     # needs a stock boot image: STOCK=~/shtuff/s21-safe/boot-stock.img by default
-./tools/flash.sh     # flashes artifacts/boot-mainline119probe.img from Android (adb + su + dd), reboot, USB NIC + NAT
+./tools/flash.sh     # flashes the built boot image from Android (adb + su + dd), reboot, USB NIC + NAT
 ./tools/pushroot.sh  # streams the Arch Linux ARM tarball to the phone on first boot
 ```
 
