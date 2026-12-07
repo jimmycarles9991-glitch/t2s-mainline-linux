@@ -17,9 +17,13 @@ tree and dumps used while developing.
 
 ## Screenshots
 
-| fastfetch + GNOME Resources | Settings → Displays: 60/120 Hz switching |
-| --- | --- |
-| ![Terminal running fastfetch on EndeavourOS ARM, over GNOME Resources](docs/screenshots/fastfetch-and-resources.png) | ![GNOME Displays settings showing the 59.98 Hz / 119.97 Hz refresh-rate selector](docs/screenshots/display-refresh-rate.png) |
+<p align="center">
+  <a href="docs/screenshots/mainline-screenshots.jpg">
+    <img src="docs/screenshots/mainline-screenshots.jpg" width="720" alt="Left: terminal running fastfetch on EndeavourOS ARM over GNOME Resources. Right: GNOME Displays settings with the 59.98/119.97 Hz refresh-rate selector. Click for full size.">
+  </a>
+</p>
+
+<p align="center"><em>Click to enlarge. Left: fastfetch + GNOME Resources. Right: Displays — 60/120 Hz switching. Full-resolution originals are in <code>docs/screenshots/</code>.</em></p>
 
 ## What works
 
