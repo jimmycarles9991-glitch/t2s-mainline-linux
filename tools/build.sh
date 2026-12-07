@@ -1,4 +1,9 @@
 #!/bin/sh
+# v123c: panel blank proper (scanout+backlight): full vendor suspend
+#       (DISPOFF+SLPIN) on disable/shutdown, full displayon replay
+#       (DSC PRA/PPS, SLPOUT, B9, BCTRL, TE, ESD, FFC, fps, DISPON) on
+#       enable; backlight driver shutdown = DBV 0x2000 off, dedupe removed.
+#       v123/v123b (DISPOFF-only, then +boot-fb zeroing) both still flashed.
 # v123:=v122 + panel blank fix (scanout): DISPOFF on pipe disable/shutdown,
 #       DISPON on enable (vendor s6e3fab seq) AND bootloader framebuffer
 #       zeroed on disable/wake so stale content can never flash white/green

@@ -205,8 +205,11 @@ static int t2s_bl_update_status(struct backlight_device *bd)
 	int br = clamp_t(int, bd->props.brightness, 0, bd->props.max_brightness);
 	int ret = 0;
 
+	/* No dedupe: scanout's full displayon replay writes WRDISBV=max
+	 * on wake, so an unchanged-brightness re-apply from userspace
+	 * must still reach the panel to restore the user's level. */
 	mutex_lock(&bl->lock);
-	if (br != bl->last_br) {
+	{
 		u32 dbv = t2s_dbv_lut[br];
 
 		ret = t2s_dsim_dcs_long_write(bl, MIPI_DCS_WRDISBV,
@@ -304,8 +307,26 @@ static const struct of_device_id t2s_s6e3fab_bl_match[] = {
 	{ }
 };
 
+/* At reboot/poweroff nothing else blanks the panel: writing DBV 0x2000
+ * (measured fully off on this DDIC) keeps the display dark while the
+ * next firmware (LK/Android) re-initializes it, instead of flashing
+ * stale GRAM content with the backlight up. */
+static void t2s_s6e3fab_bl_shutdown(struct platform_device *pdev)
+{
+	struct t2s_s6e3fab_bl *bl = platform_get_drvdata(pdev);
+	int ret;
+
+	if (!bl)
+		return;
+	mutex_lock(&bl->lock);
+	ret = t2s_dsim_dcs_long_write(bl, MIPI_DCS_WRDISBV, 0x20, 0x00);
+	mutex_unlock(&bl->lock);
+	dev_info(&pdev->dev, "shutdown brightness off (0x2000) ret %d\n", ret);
+}
+
 static struct platform_driver t2s_s6e3fab_bl_driver = {
 	.probe = t2s_s6e3fab_bl_probe,
+	.shutdown = t2s_s6e3fab_bl_shutdown,
 	.driver = {
 		.name = "t2s-s6e3fab-backlight",
 		.of_match_table = t2s_s6e3fab_bl_match,
