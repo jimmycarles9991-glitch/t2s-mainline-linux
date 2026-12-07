@@ -18,7 +18,9 @@
  */
 #include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/i2c.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -55,12 +57,30 @@
 #define PMU_USB_PHY_ISOL	0x72c
 #define  PMU_ISOL_RELEASE	BIT(0)
 
+/* MAX77705 charger registers for OTG VBUS boost (stock max77705_set_otg):
+ * CNFG_00 mode bits [3:0]: BOOST=bit3, OTG=bit1 (mode 0xA|buck/chg bits);
+ * CNFG_02 OTG current limit bits [7:6] (01 = 900 mA);
+ * CNFG_06 protection bits [3:2] must be 3 (unlocked) for writes to stick.
+ */
+#define CHG_REG_CNFG00		0xb7
+#define CHG_REG_CNFG02		0xb9
+#define CHG_REG_CNFG06		0xbc
+#define CHG_MODE_MASK		0x0f
+#define CHG_BOOST_OTG_BITS	0x0a	/* BOOST (bit3) | OTG (bit1) */
+#define CHG_OTG_ILIM_MASK	0xc0
+#define CHG_OTG_ILIM_900	(1 << 6)
+#define CHGPROT_MASK		0x0c
+#define CHGPROT_UNLOCKED	0x0c
+
 struct t2s_usbphy {
 	struct device *dev;
 	void __iomem *base;
 	struct regmap *pmu;
 	struct mutex lock;
 	bool powered;
+	struct i2c_client *charger;
+	u8 saved_chg_mode;
+	bool chg_mode_saved;
 };
 
 static inline void rmw(void __iomem *reg, u32 clr, u32 set)
@@ -154,11 +174,70 @@ static int t2s_usbphy_power_off(struct phy *phy)
  * bus-powered device does not enumerate in host mode, the external
  * VBUS switch/regulator control is the next layer to find.
  */
+static int t2s_chg_update_bits(struct t2s_usbphy *p, u8 reg, u8 mask, u8 val)
+{
+	int ret;
+
+	ret = i2c_smbus_read_byte_data(p->charger, reg);
+	if (ret < 0)
+		return ret;
+
+	return i2c_smbus_write_byte_data(p->charger, reg,
+					 (ret & ~mask) | (val & mask));
+}
+
+/*
+ * Drive the MAX77705 charger into OTG boost mode (VBUS generation for
+ * downstream devices) following stock max77705_set_otg(): unlock,
+ * set the OTG current limit, then set BOOST|OTG in the CNFG_00 mode
+ * field on top of whatever buck/charger bits are currently programmed.
+ * The previous mode is saved and restored on returning to device mode.
+ */
+static int t2s_usbphy_charger_vbus(struct t2s_usbphy *p, bool host)
+{
+	int ret;
+
+	if (!p->charger)
+		return 0;
+
+	ret = t2s_chg_update_bits(p, CHG_REG_CNFG06, CHGPROT_MASK,
+				  CHGPROT_UNLOCKED);
+	if (ret)
+		return ret;
+
+	if (host) {
+		ret = t2s_chg_update_bits(p, CHG_REG_CNFG02, CHG_OTG_ILIM_MASK,
+					  CHG_OTG_ILIM_900);
+		if (ret)
+			return ret;
+
+		if (!p->chg_mode_saved) {
+			ret = i2c_smbus_read_byte_data(p->charger,
+						       CHG_REG_CNFG00);
+			if (ret < 0)
+				return ret;
+			p->saved_chg_mode = ret;
+			p->chg_mode_saved = true;
+		}
+		return t2s_chg_update_bits(p, CHG_REG_CNFG00, CHG_MODE_MASK,
+					   (p->saved_chg_mode & CHG_MODE_MASK) |
+					   CHG_BOOST_OTG_BITS);
+	}
+
+	if (p->chg_mode_saved) {
+		ret = t2s_chg_update_bits(p, CHG_REG_CNFG00, CHG_MODE_MASK,
+					  p->saved_chg_mode & CHG_MODE_MASK);
+		p->chg_mode_saved = false;
+	}
+	return ret;
+}
+
 static int t2s_usbphy_set_mode(struct phy *phy, enum phy_mode mode,
 			       int submode)
 {
 	struct t2s_usbphy *p = phy_get_drvdata(phy);
 	void __iomem *b = p->base;
+	int ret;
 
 	mutex_lock(&p->lock);
 	switch (mode) {
@@ -166,19 +245,21 @@ static int t2s_usbphy_set_mode(struct phy *phy, enum phy_mode mode,
 		rmw(b + PHY_UTMI, UTMI_FORCE_VBUSVALID,
 		    UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
 		rmw(b + PHY_HSP, HSP_VBUSVLDEXT, 0);
+		ret = t2s_usbphy_charger_vbus(p, true);
 		break;
 	case PHY_MODE_USB_DEVICE:
 		rmw(b + PHY_UTMI, UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN,
 		    UTMI_FORCE_VBUSVALID);
 		rmw(b + PHY_HSP, 0, HSP_VBUSVLDEXT);
+		ret = t2s_usbphy_charger_vbus(p, false);
 		break;
 	default:
 		mutex_unlock(&p->lock);
 		return -EOPNOTSUPP;
 	}
 	mutex_unlock(&p->lock);
-	dev_info(p->dev, "USB2 PHY mode %d\n", mode);
-	return 0;
+	dev_info(p->dev, "USB2 PHY mode %d (vbus ret=%d)\n", mode, ret);
+	return ret;
 }
 
 static const struct phy_ops t2s_usbphy_ops = {
@@ -218,6 +299,20 @@ static int t2s_usbphy_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(phy), "phy create failed\n");
 
 	phy_set_drvdata(phy, p);
+	platform_set_drvdata(pdev, p);
+
+	/* MAX77705 charger client for OTG VBUS boost (optional). */
+	{
+		struct device_node *cnp = of_parse_phandle(dev->of_node,
+							   "charger", 0);
+
+		if (cnp) {
+			p->charger = of_find_i2c_device_by_node(cnp);
+			of_node_put(cnp);
+		}
+		dev_info(dev, "MAX77705 charger %s for OTG VBUS\n",
+			 p->charger ? "found" : "not found (no host VBUS)");
+	}
 
 	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
 	if (IS_ERR(provider))
@@ -234,8 +329,17 @@ static const struct of_device_id t2s_usbphy_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, t2s_usbphy_of_match);
 
+static void t2s_usbphy_remove(struct platform_device *pdev)
+{
+	struct t2s_usbphy *p = platform_get_drvdata(pdev);
+
+	if (p && p->charger)
+		put_device(&p->charger->dev);
+}
+
 static struct platform_driver t2s_usbphy_driver = {
 	.probe	= t2s_usbphy_probe,
+	.remove	= t2s_usbphy_remove,
 	.driver	= {
 		.name		= "t2s-usb2-phy",
 		.of_match_table	= t2s_usbphy_of_match,
