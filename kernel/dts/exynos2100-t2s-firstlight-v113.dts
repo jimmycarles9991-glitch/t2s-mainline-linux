@@ -548,8 +548,10 @@ reserved-memory {
 		interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
 		/* v121: allow software role switching (host trigger via
 		 * the usb_role class role file); default stays peripheral
-		 * until userspace flips it. */
+		 * until userspace flips it. usb-role-switch is required
+		 * for DWC3 >= 3.30a to register DRD at all. */
 		dr_mode = "otg";
+		usb-role-switch;
 		maximum-speed = "high-speed";
 		phys = <&usb2_phy>;
 		phy-names = "usb2-phy";

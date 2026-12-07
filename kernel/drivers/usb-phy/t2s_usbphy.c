@@ -42,6 +42,8 @@
 #define  CLKRST_LINK_SW_RST	BIT(1)
 #define PHY_UTMI		0x50
 #define  UTMI_FORCE_MASK	GENMASK(3, 0)	/* FORCE_SUSPEND/SLEEP, DP/DM pulldown */
+#define  UTMI_DM_PULLDOWN	BIT(2)
+#define  UTMI_DP_PULLDOWN	BIT(3)
 #define  UTMI_FORCE_VBUSVALID	GENMASK(5, 4)	/* FORCE_BVALID | FORCE_VBUSVALID */
 #define PHY_HSP			0x54
 #define  HSP_COMMONONN		BIT(8)
@@ -142,10 +144,48 @@ static int t2s_usbphy_power_off(struct phy *phy)
 	return 0;
 }
 
+/*
+ * Role-switch register sequences, modelled on Samsung's
+ * phy_exynos_usb_v3p1_config_host_mode() / device-mode setup in the
+ * stock kernel: host mode enables DP/DM pulldowns and removes the
+ * forced BVALID/VBUSVALID + VBUSVLDEXT overrides that peripheral mode
+ * (power_on above) asserts. VBUS generation for downstream devices is
+ * not PHY-register controlled on this board (is_not_vbus_pad=1); if a
+ * bus-powered device does not enumerate in host mode, the external
+ * VBUS switch/regulator control is the next layer to find.
+ */
+static int t2s_usbphy_set_mode(struct phy *phy, enum phy_mode mode,
+			       int submode)
+{
+	struct t2s_usbphy *p = phy_get_drvdata(phy);
+	void __iomem *b = p->base;
+
+	mutex_lock(&p->lock);
+	switch (mode) {
+	case PHY_MODE_USB_HOST:
+		rmw(b + PHY_UTMI, UTMI_FORCE_VBUSVALID,
+		    UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
+		rmw(b + PHY_HSP, HSP_VBUSVLDEXT, 0);
+		break;
+	case PHY_MODE_USB_DEVICE:
+		rmw(b + PHY_UTMI, UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN,
+		    UTMI_FORCE_VBUSVALID);
+		rmw(b + PHY_HSP, 0, HSP_VBUSVLDEXT);
+		break;
+	default:
+		mutex_unlock(&p->lock);
+		return -EOPNOTSUPP;
+	}
+	mutex_unlock(&p->lock);
+	dev_info(p->dev, "USB2 PHY mode %d\n", mode);
+	return 0;
+}
+
 static const struct phy_ops t2s_usbphy_ops = {
 	.init		= t2s_usbphy_init,
 	.power_on	= t2s_usbphy_power_on,
 	.power_off	= t2s_usbphy_power_off,
+	.set_mode	= t2s_usbphy_set_mode,
 	.owner		= THIS_MODULE,
 };
 
