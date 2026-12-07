@@ -1825,6 +1825,14 @@ tsp_attn_irq: tsp-attn-irq {
 		reg = <0x36>;
 		power-supplies = <&max77705_charger>;
 	};
+
+	/* v124 M4: MAX77705 MUIC (USB-C PDIC) at 0x25 (vendor
+	 * I2C_ADDR_MUIC (0x4A>>1)). Observer driver: status + INT_M
+	 * init + opcode mailbox polling. See docs/DP_OUT.md. */
+	muic@25 {
+		compatible = "t2s,max77705-muic";
+		reg = <0x25>;
+	};
 };
 
 /* v22: CS35L41 amps on hsi2c @11f10000 (PERIC2), from live.dts */
