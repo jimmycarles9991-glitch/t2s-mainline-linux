@@ -12,6 +12,13 @@
  * fixed-clock stand-ins). All-zero reads = aclk gated off (next problem:
  * CMU gate for DP aclk, stock clock id 0x2bd). Non-zero VERSION =
  * block alive and we can start on link training/DDC next.
+ *
+ * WARNING (learned the hard way, v122 first boot): this probe HUNG the
+ * boot. The DP window is samsung,tzmp and its S2MPU windows are not
+ * opened by our kernel; a bare readl stalls the interconnect (same
+ * class as the AUD 0x702 saga). The DTS node is therefore disabled
+ * until the vendor PD/S2MPU-open flow (SMC restore like PCIE_GEN2/G3D)
+ * is implemented - do not re-enable status="okay" without it.
  */
 #include <linux/clk.h>
 #include <linux/debugfs.h>
