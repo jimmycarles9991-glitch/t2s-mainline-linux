@@ -1431,6 +1431,125 @@ static const struct { u16 off; u32 val; } t2s_dpp1_template[] = {
 	{ 0x584, 0x00000020 },
 	{ 0x600, 0x00000001 },
 };
+static const struct { u16 off; u32 val; } t2s_android_decon2[] = {
+	{ 0x000, 0x06000100 },
+	{ 0x020, 0x00000013 },
+	{ 0x030, 0x00003070 },
+	{ 0x03c, 0x00000070 },
+	{ 0x060, 0x00003011 },
+	{ 0x064, 0x00000011 },
+	{ 0x068, 0xffffffff },
+	{ 0x100, 0x27777270 },
+	{ 0x104, 0x77777070 },
+	{ 0x108, 0x77000722 },
+	{ 0x10c, 0x77777777 },
+	{ 0x110, 0x77777700 },
+	{ 0x114, 0x00777077 },
+	{ 0x118, 0x00000077 },
+	{ 0x11c, 0x72227700 },
+	{ 0x120, 0x00000077 },
+	{ 0x200, 0x00000008 },
+	{ 0x210, 0x00000111 },
+	{ 0x220, 0x04380780 },
+	{ 0x290, 0x04380780 },
+	{ 0x29c, 0x00000005 },
+	{ 0x2b0, 0x00000c04 },
+	{ 0x300, 0x00000001 },
+	{ 0x340, 0x00000004 },
+	{ 0x400, 0x00000111 },
+	{ 0x404, 0x00000044 },
+	{ 0x410, 0x10000000 },
+	{ 0x414, 0x10000000 },
+	{ 0x418, 0x13000001 },
+	{ 0x41c, 0x10000000 },
+	{ 0x420, 0x10000000 },
+	{ 0x424, 0x10000000 },
+	{ 0x428, 0x10000000 },
+	{ 0x42c, 0x13000001 },
+	{ 0x430, 0x10000000 },
+	{ 0x434, 0x10000000 },
+	{ 0x438, 0x10000000 },
+	{ 0x43c, 0x10000000 },
+	{ 0x440, 0x10000000 },
+	{ 0x444, 0x10000000 },
+	{ 0x448, 0x10000000 },
+	{ 0x44c, 0x10000000 },
+	{ 0x450, 0x00130010 },
+	{ 0x470, 0x00030000 },
+	{ 0x4b0, 0x10100000 },
+	{ 0x4b4, 0x00000013 },
+	{ 0x4d0, 0x101f1010 },
+	{ 0x4d4, 0x00001010 },
+	{ 0x4f0, 0x10000000 },
+	{ 0x4f4, 0x00000110 },
+	{ 0x4f8, 0x10000000 },
+	{ 0x4fc, 0x00000100 },
+	{ 0x500, 0x10000000 },
+	{ 0x504, 0x00000100 },
+	{ 0x510, 0x10000000 },
+	{ 0x520, 0x00010001 },
+	{ 0x524, 0x00000010 },
+	{ 0x570, 0x0368000c },
+	{ 0x640, 0x00000033 },
+	{ 0x650, 0x001993f0 },
+};
+
+static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
+	{ 0x000, 0x40000004 },
+	{ 0x004, 0x00001001 },
+	{ 0x008, 0xff400102 },
+	{ 0x010, 0x04400780 },
+	{ 0x018, 0x04380780 },
+	{ 0x070, 0x00082209 },
+	{ 0x100, 0x019ec799 },
+	{ 0x110, 0x00003333 },
+	{ 0x130, 0x44444444 },
+	{ 0x134, 0x44444444 },
+	{ 0x184, 0x00000020 },
+	{ 0x200, 0x00000001 },
+	{ 0x204, 0x00000001 },
+	{ 0x400, 0x40000000 },
+	{ 0x408, 0xff400102 },
+	{ 0x410, 0x04400780 },
+	{ 0x418, 0x04380780 },
+	{ 0x470, 0x00082209 },
+	{ 0x500, 0x019ec799 },
+	{ 0x510, 0x00003333 },
+	{ 0x530, 0x44444444 },
+	{ 0x534, 0x44444444 },
+	{ 0x584, 0x00000020 },
+	{ 0x600, 0x00000001 },
+};
+
+static const struct { u16 off; u32 val; } t2s_android_win_slot0[] = {
+	{ 0x000, 0x00000001 },
+	{ 0x004, 0x00ff0d02 },
+	{ 0x008, 0x060b060b },
+	{ 0x010, 0x0437077f },
+	{ 0x040, 0x039104c4 },
+	{ 0x044, 0x0391056c },
+	{ 0x804, 0x00ff0d02 },
+	{ 0x808, 0x060b060b },
+	{ 0x810, 0x0437077f },
+	{ 0xd10, 0x00010000 },
+	{ 0xd14, 0x00010000 },
+	{ 0xd18, 0x00010000 },
+	{ 0xd1c, 0x00010000 },
+};
+
+static const struct { u16 off; u32 val; } t2s_android_win_slot4[] = {
+	{ 0x000, 0x00000001 },
+	{ 0x004, 0x00ff0d02 },
+	{ 0x008, 0x060b060b },
+	{ 0x010, 0x005b0437 },
+	{ 0x804, 0x00ff0d02 },
+	{ 0x808, 0x060b060b },
+	{ 0x810, 0x005b0437 },
+	{ 0xd10, 0x00010000 },
+	{ 0xd14, 0x00010000 },
+	{ 0xd18, 0x00010000 },
+	{ 0xd1c, 0x00010000 },
+};
 static void t2s_dp_vidcfg_p0(struct t2s_dp *dp)
 {
 	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB.
@@ -1503,79 +1622,76 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 {
 	unsigned int i;
 	u32 size_val = (1080 << 16) | 1920;
+	bool full = false;
 
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
 	if (!dp->test_fb) {
-		/* No CMA pool; contiguous pages via migration (4MB for
-		 * 1280x720 test frame; DPP scaler stretches to 1080p). */
+		/* Prefer full 1080p frame (Android SRC=DST=1080p). */
 		dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO |
-					  __GFP_RETRY_MAYFAIL | __GFP_COMP, 10);
+					  __GFP_RETRY_MAYFAIL | __GFP_COMP, 11);
+		if (dp->test_pg) {
+			full = true;
+		} else {
+			dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO |
+						  __GFP_RETRY_MAYFAIL |
+						  __GFP_COMP, 10);
+		}
 		if (!dp->test_pg)
 			return -ENOMEM;
 		dp->test_fb = page_address(dp->test_pg);
 		dp->test_fb_phys = page_to_phys(dp->test_pg);
-		memset32(dp->test_fb, 0x00ff00ff, 1280 * 720);
+		memset32(dp->test_fb, 0x00ff00ff,
+			 full ? 1920 * 1080 : 1280 * 720);
+	} else {
+		full = (dp->test_fb_phys &&
+			(u32)dp->test_fb_phys == (u32)dp->test_fb_phys);
 	}
-	dev_info(dp->dev, "decon2 setup fb phys=%pad\n", &dp->test_fb_phys);
-	for (i = 0; i < ARRAY_SIZE(t2s_decon0_template); i++) {
-		u16 off = t2s_decon0_template[i].off;
-
-		if (off == 0x200 || off == 0x220 || off == 0x290)
-			continue;
-		writel(t2s_decon0_template[i].val, dp->decon2 + off);
+	dev_info(dp->dev, "decon2 setup fb phys=%pad full=%d\n",
+		 &dp->test_fb_phys, full);
+	/* Android-verbatim DECON2 main regs (captured live under DeX). */
+	for (i = 0; i < ARRAY_SIZE(t2s_android_decon2); i++)
+		writel(t2s_android_decon2[i].val,
+		       dp->decon2 + t2s_android_decon2[i].off);
+	/* Android-verbatim DPP2 ch0 regs; baseaddrs substituted. */
+	for (i = 0; i < ARRAY_SIZE(t2s_android_dpp2_ch0); i++)
+		writel(t2s_android_dpp2_ch0[i].val,
+		       dp->dpp2 + t2s_android_dpp2_ch0[i].off);
+	if (!full) {
+		writel((720 << 16) | 1280, dp->dpp2 + 0x10);
+		writel((720 << 16) | 1280, dp->dpp2 + 0x410);
 	}
-	writel(0x8, dp->decon2 + 0x200);		/* NOCOMP_DPIF */
-	writel(size_val, dp->decon2 + 0x220);	/* BLD_BG size */
-	writel(size_val, dp->decon2 + 0x290);	/* OF_SIZE_0 */
-	/* Video mode (template has panel command mode bit8=1) + DP trigger */
-	writel(readl(dp->decon2 + 0x20) & ~BIT(8), dp->decon2 + 0x20);
-	writel(0x3070, dp->decon2 + 0x30);	/* TRIG_CON (Android value) */
-	for (i = 0; i < ARRAY_SIZE(t2s_dpp1_template); i++) {
-		u16 off = t2s_dpp1_template[i].off;
-
-		/* Skip CON (DPP2 native 0x40000000 differs from DPP1) */
-		if (off == 0x0 || off == 0x10 || off == 0x18 || off == 0x40 ||
-		    off == 0x410 || off == 0x418 || off == 0x440)
-			continue;
-		writel(t2s_dpp1_template[i].val, dp->dpp2 + off);
-	}
-	writel((720 << 16) | 1280, dp->dpp2 + 0x10);	/* SRC 1280x720 */
-	writel(size_val, dp->dpp2 + 0x18);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x40);
-	writel((720 << 16) | 1280, dp->dpp2 + 0x410);
-	writel(size_val, dp->dpp2 + 0x418);
+	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x44);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x440);
-	/* Mirror to DPP2 channel 1 (win4's channel is unconfirmed) */
-	for (i = 0; i < ARRAY_SIZE(t2s_dpp1_template); i++) {
-		u16 off = t2s_dpp1_template[i].off;
-
-		if (off == 0x0 || off == 0x10 || off == 0x18 || off == 0x40 ||
-		    off == 0x410 || off == 0x418 || off == 0x440)
-			continue;
-		writel(t2s_dpp1_template[i].val, dp->dpp2 + 0x1000 + off);
-	}
-	writel((720 << 16) | 1280, dp->dpp2 + 0x1010);
-	writel(size_val, dp->dpp2 + 0x1018);
-	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x1040);
-	writel((720 << 16) | 1280, dp->dpp2 + 0x1410);
-	writel(size_val, dp->dpp2 + 0x1418);
-	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x1440);
-	/* OF_SIZE_2 (DPIF outfifo) */
+	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x444);
+	/* OF_SIZE_2 (DPIF outfifo; Android had it via OF_SIZE_0 path) */
+	writel(size_val, dp->decon2 + 0x290);
 	writel(size_val, dp->decon2 + 0x298);
-	/* Window slot4 (DECON2 dft_win=4): win_regs + wincon enable */
+	/* Window slots verbatim from Android; slot4 endpos -> full frame */
 	if (dp->winregs) {
-		writel(0x102, dp->winregs + 0x4004);
+		for (i = 0; i < ARRAY_SIZE(t2s_android_win_slot0); i++)
+			writel(t2s_android_win_slot0[i].val,
+			       dp->winregs + t2s_android_win_slot0[i].off);
+		for (i = 0; i < ARRAY_SIZE(t2s_android_win_slot4); i++) {
+			if (t2s_android_win_slot4[i].off == 0x10)
+				continue;
+			writel(t2s_android_win_slot4[i].val,
+			       dp->winregs + 0x4000 +
+			       t2s_android_win_slot4[i].off);
+		}
 		writel((1080 - 1) << 16 | (1920 - 1), dp->winregs + 0x4010);
-		writel(0x102, dp->winregs + 0x4804);
 		writel((1080 - 1) << 16 | (1920 - 1), dp->winregs + 0x4810);
 	}
+	/* Wincon enables verbatim from Android DECON2 block */
 	if (dp->wincon2) {
-		writel(0x11, dp->wincon2 + 0x4000);
-		writel(0x11, dp->wincon2 + 0x4800);
+		writel(0x21, dp->wincon2 + 0x0);
+		writel(0x21, dp->wincon2 + 0x800);
+		writel(0x71, dp->wincon2 + 0x1000);
+		writel(0x71, dp->wincon2 + 0x1800);
 	}
-	/* shadow update: global + win4 (+win2/win0 harmless) */
-	writel(BIT(31) | 0x1f, dp->decon2 + 0x50);
+	/* shadow update: global + win4 */
+	writel(BIT(31) | BIT(4), dp->decon2 + 0x50);
 	dev_info(dp->dev, "decon2 setup done\n");
 	return 0;
 }
