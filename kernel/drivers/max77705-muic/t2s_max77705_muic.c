@@ -205,10 +205,22 @@ static void t2s_muic_pd_work(struct work_struct *work)
 		return;
 	m->src_cap_pending = false;
 
-	ret = t2s_muic_opcode_sync(m, MUIC_OP_GET_SRCCAP, NULL, 0, resp);
+	/* FW posts GET_SRCCAP unsolicited on SourceCap receipt; use the
+	 * captured post if present, else request it explicitly. */
+	mutex_lock(&m->op_lock);
+	if (m->op_seen == MUIC_OP_GET_SRCCAP) {
+		memcpy(resp, m->op_resp, MUIC_OPCODE_BLOCK);
+		ret = 0;
+	} else {
+		ret = -EAGAIN;
+	}
+	mutex_unlock(&m->op_lock);
 	if (ret) {
-		dev_info(&m->i2c->dev, "GET_SRCCAP sync ret %d\n", ret);
-		return;
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_GET_SRCCAP, NULL, 0, resp);
+		if (ret) {
+			dev_info(&m->i2c->dev, "GET_SRCCAP sync ret %d\n", ret);
+			return;
+		}
 	}
 	num = resp[1] >> 5;
 	dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n", num,
@@ -242,6 +254,14 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 
 	if ((pd & MUIC_PD_PDMSG)) {
 		int ev = t2s_muic_read(m, MUIC_PD_STATUS0);
+		int tries = 0;
+
+		/* FW asserts PDMsgI before latching the event code;
+		 * observed ev=0x00 on first read at plug-in. */
+		while (ev == 0 && tries++ < 5) {
+			msleep(10);
+			ev = t2s_muic_read(m, MUIC_PD_STATUS0);
+		}
 
 		handled = true;
 		dev_info(&m->i2c->dev, "PD event 0x%02x\n", ev);
