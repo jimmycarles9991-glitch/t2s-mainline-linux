@@ -411,11 +411,13 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	dev_info(&i2c->dev, "MUIC present HW_REV=0x%02x FW=0x%02x.%02x\n", ret,
 		 t2s_muic_read(m, MUIC_FW_REV), t2s_muic_read(m, MUIC_FW_MINOR));
 
-	/* Vendor init masks: MFD stage then USBC probe final values. */
+	/* Vendor init masks (REG_*_INT_M_INIT = Android readback values
+	 * UIC=04 CC=20 PD=00 VDM=F0; the probe's later PD_M=0x1C write
+	 * is not the running config per Android reg dump). */
 	i2c_smbus_write_byte_data(i2c, MUIC_UIC_INT_M, 0x04);
 	i2c_smbus_write_byte_data(i2c, MUIC_CC_INT_M, 0x20);
-	i2c_smbus_write_byte_data(i2c, MUIC_PD_INT_M, 0x1C);
-	i2c_smbus_write_byte_data(i2c, MUIC_VDM_INT_M, 0xFF);
+	i2c_smbus_write_byte_data(i2c, MUIC_PD_INT_M, 0x00);
+	i2c_smbus_write_byte_data(i2c, MUIC_VDM_INT_M, 0xF0);
 	t2s_muic_dump_status(m, "after-intm-init:");
 
 	/* Request threaded IRQ (shared PMIC line gpa1-6) if available;
