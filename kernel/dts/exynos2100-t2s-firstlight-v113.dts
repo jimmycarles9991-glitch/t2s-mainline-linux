@@ -3070,8 +3070,9 @@ sound {
 			<0x0 0x10ae0000 0x0 0x263c>,
 			<0x0 0x10c00000 0x0 0x200>,
 			<0x0 0x19f02000 0x0 0x1000>,
-			<0x0 0x19f70000 0x0 0x10000>;
-		reg-names = "ctrl", "phy", "combo-ctrl", "decon2", "decon-sub";
+			<0x0 0x19f70000 0x0 0x10000>,
+			<0x0 0x19cb2000 0x0 0x1000>;
+		reg-names = "ctrl", "phy", "combo-ctrl", "decon2", "decon-sub", "dpp2";
 		clocks = <&clk_dp>;
 		clock-names = "aclk";
 		/* v124 M2: DP mux switches (stock dp,aux_sw_oe/sbu_sw_sel/usb_con_sel) */

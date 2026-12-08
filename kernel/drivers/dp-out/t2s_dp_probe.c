@@ -22,6 +22,7 @@
  */
 #include <linux/clk.h>
 #include <linux/debugfs.h>
+#include <linux/dma-mapping.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/io.h>
@@ -40,6 +41,9 @@ struct t2s_dp {
 	void __iomem *combo_ctrl;
 	void __iomem *decon2;
 	void __iomem *decon_sub;
+	void __iomem *dpp2;
+	void *test_fb;
+	dma_addr_t test_fb_phys;
 	struct clk *aclk;
 	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
 	struct regmap *pmu;
@@ -1338,6 +1342,91 @@ static u32 t2s_dp_ls_clk(struct t2s_dp *dp)
 	return bw_code == 2 ? 540000 : bw_code == 1 ? 270000 : 162000;
 }
 
+static const struct { u16 off; u32 val; } t2s_decon0_template[] = {
+	{ 0x000, 0x06000100 },
+	{ 0x004, 0x00001a5e },
+	{ 0x020, 0x00000133 },
+	{ 0x030, 0x00003061 },
+	{ 0x038, 0x1d121d12 },
+	{ 0x03c, 0x00000070 },
+	{ 0x060, 0x00003011 },
+	{ 0x064, 0x00000011 },
+	{ 0x068, 0xffffffff },
+	{ 0x100, 0x77777707 },
+	{ 0x104, 0x77777777 },
+	{ 0x108, 0x77777077 },
+	{ 0x10c, 0x77777777 },
+	{ 0x110, 0x77777777 },
+	{ 0x114, 0x00777777 },
+	{ 0x118, 0x00000077 },
+	{ 0x11c, 0x77777700 },
+	{ 0x120, 0x00000077 },
+	{ 0x200, 0x000000b1 },
+	{ 0x210, 0x00000011 },
+	{ 0x220, 0x09600438 },
+	{ 0x290, 0x096000b4 },
+	{ 0x294, 0x000000b4 },
+	{ 0x298, 0x007800b4 },
+	{ 0x29c, 0x00000005 },
+	{ 0x340, 0x00000004 },
+	{ 0x400, 0x00000111 },
+	{ 0x404, 0x00000055 },
+	{ 0x410, 0x10000000 },
+	{ 0x414, 0x10000000 },
+	{ 0x418, 0x10000000 },
+	{ 0x41c, 0x10000000 },
+	{ 0x420, 0x10000000 },
+	{ 0x424, 0x10000000 },
+	{ 0x428, 0x10000000 },
+	{ 0x42c, 0x10000000 },
+	{ 0x430, 0x10000000 },
+	{ 0x434, 0x10000000 },
+	{ 0x438, 0x10000000 },
+	{ 0x43c, 0x10000000 },
+	{ 0x440, 0x10000000 },
+	{ 0x444, 0x10000000 },
+	{ 0x448, 0x10000000 },
+	{ 0x44c, 0x10000000 },
+	{ 0x4b0, 0x10100000 },
+	{ 0x4d0, 0x10101010 },
+	{ 0x4d4, 0x00001010 },
+	{ 0x4f0, 0x10000000 },
+	{ 0x4f4, 0x00000101 },
+	{ 0x4f8, 0x10000000 },
+	{ 0x4fc, 0x00000100 },
+	{ 0x500, 0x10000000 },
+	{ 0x504, 0x00000100 },
+	{ 0x510, 0x10000000 },
+};
+
+static const struct { u16 off; u32 val; } t2s_dpp1_template[] = {
+	{ 0x000, 0x20000000 },
+	{ 0x004, 0x00001ff6 },
+	{ 0x008, 0xff200000 },
+	{ 0x010, 0x09600440 },
+	{ 0x018, 0x09600438 },
+	{ 0x040, 0xfd000000 },
+	{ 0x070, 0xfffffffe },
+	{ 0x100, 0xffffffff },
+	{ 0x110, 0x00003333 },
+	{ 0x130, 0x44444444 },
+	{ 0x134, 0x44444444 },
+	{ 0x184, 0x00000020 },
+	{ 0x200, 0x00000001 },
+	{ 0x204, 0x00000001 },
+	{ 0x400, 0x20000000 },
+	{ 0x408, 0xff200000 },
+	{ 0x410, 0x09600440 },
+	{ 0x418, 0x09600438 },
+	{ 0x440, 0xfd000000 },
+	{ 0x470, 0xfffffffe },
+	{ 0x500, 0xffffffff },
+	{ 0x510, 0x00003333 },
+	{ 0x530, 0x44444444 },
+	{ 0x534, 0x44444444 },
+	{ 0x584, 0x00000020 },
+	{ 0x600, 0x00000001 },
+};
 static void t2s_dp_vidcfg_p0(struct t2s_dp *dp)
 {
 	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB, +sync pol */
@@ -1397,6 +1486,54 @@ static void t2s_dp_vidcfg_p3(struct t2s_dp *dp)
 	/* master timing gen on, VIDEO_MODE clear (vendor order) */
 	t2s_dp_rmw(dp, 0x5408, BIT(0), BIT(0));
 	t2s_dp_rmw(dp, 0x5000, BIT(6), 0);
+}
+
+
+/* DECON2 bring-up: copy LK's DECON0/DPP1 register state (captured
+ * live), patch sizes/path, point DPP2 DMA at a test framebuffer. */
+static int t2s_dp_decon2_setup(struct t2s_dp *dp)
+{
+	unsigned int i;
+	u32 size_val = (1080 << 16) | 1920;
+
+	if (!dp->decon2 || !dp->dpp2)
+		return -ENODEV;
+	if (!dp->test_fb) {
+		dp->test_fb = dma_alloc_coherent(dp->dev, 1920 * 1080 * 4,
+						 &dp->test_fb_phys, GFP_KERNEL);
+		if (!dp->test_fb)
+			return -ENOMEM;
+		memset32(dp->test_fb, 0x00ff00ff, 1920 * 1080);
+	}
+	dev_info(dp->dev, "decon2 setup fb phys=%pad\n", &dp->test_fb_phys);
+	for (i = 0; i < ARRAY_SIZE(t2s_decon0_template); i++) {
+		u16 off = t2s_decon0_template[i].off;
+
+		if (off == 0x200 || off == 0x220 || off == 0x290)
+			continue;
+		writel(t2s_decon0_template[i].val, dp->decon2 + off);
+	}
+	writel(0x8, dp->decon2 + 0x200);		/* NOCOMP_DPIF */
+	writel(size_val, dp->decon2 + 0x220);	/* BLD_BG size */
+	writel(size_val, dp->decon2 + 0x290);	/* OF_SIZE_0 */
+	for (i = 0; i < ARRAY_SIZE(t2s_dpp1_template); i++) {
+		u16 off = t2s_dpp1_template[i].off;
+
+		if (off == 0x10 || off == 0x18 || off == 0x40 ||
+		    off == 0x410 || off == 0x418 || off == 0x440)
+			continue;
+		writel(t2s_dpp1_template[i].val, dp->dpp2 + off);
+	}
+	writel(size_val, dp->dpp2 + 0x10);
+	writel(size_val, dp->dpp2 + 0x18);
+	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x40);
+	writel(size_val, dp->dpp2 + 0x410);
+	writel(size_val, dp->dpp2 + 0x418);
+	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x440);
+	/* shadow update: global + win2 */
+	writel(BIT(31) | BIT(2), dp->decon2 + 0x50);
+	dev_info(dp->dev, "decon2 setup done\n");
+	return 0;
 }
 
 static void t2s_dp_video_config_1080p60(struct t2s_dp *dp)
@@ -1498,7 +1635,8 @@ static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
 		return ret;
 	t2s_dp_route_decon2_dp(dp);
 	t2s_dp_video_config_1080p60(dp);
-	dev_info(dp->dev, "vidtest: DONE (no DECON2 window yet)\n");
+	ret = t2s_dp_decon2_setup(dp);
+	dev_info(dp->dev, "vidtest: DONE (decon2 setup ret %d)\n", ret);
 	return len;
 }
 
@@ -1771,8 +1909,14 @@ static int t2s_dp_probe(struct platform_device *pdev)
 		if (IS_ERR(dp->decon_sub))
 			dp->decon_sub = NULL;
 	}
-	dev_info(dp->dev, "decon2=%p decon_sub=%p\n", dp->decon2,
-		 dp->decon_sub);
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dpp2");
+	if (res) {
+		dp->dpp2 = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->dpp2))
+			dp->dpp2 = NULL;
+	}
+	dev_info(dp->dev, "decon2=%p decon_sub=%p dpp2=%p\n", dp->decon2,
+		 dp->decon_sub, dp->dpp2);
 
 	dp->pmu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
 						 "samsung,pmu-syscon");
