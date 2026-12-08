@@ -20,19 +20,19 @@
  * until the vendor PD/S2MPU-open flow (SMC restore like PCIE_GEN2/G3D)
  * is implemented - do not re-enable status="okay" without it.
  */
-#include <linux/clk.h>
-#include <linux/debugfs.h>
-#include <linux/dma-mapping.h>
-#include <linux/delay.h>
-#include <linux/gpio/consumer.h>
-#include <linux/io.h>
-#include <linux/mutex.h>
-#include <linux/mfd/syscon.h>
-#include <linux/module.h>
-#include <linux/of.h>
-#include <linux/regmap.h>
-#include <linux/platform_device.h>
-#include <linux/seq_file.h>
+mfd/syscon.h>/clk.h>
+mfd/syscon.h>/debugfs.h>
+mfd/syscon.h>/dma-mapping.h>
+mfd/syscon.h>/delay.h>
+mfd/syscon.h>/gpio/consumer.h>
+mfd/syscon.h>/io.h>
+mfd/syscon.h>/mutex.h>
+mfd/syscon.h>/mfd/syscon.h>
+mfd/syscon.h>/module.h>
+mfd/syscon.h>/of.h>
+mfd/syscon.h>/regmap.h>
+mfd/syscon.h>/platform_device.h>
+mfd/syscon.h>/seq_file.h>
 
 struct t2s_dp {
 	struct device *dev;
@@ -1500,13 +1500,17 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
 	if (!dp->test_fb) {
-		/* No CMA pool on this platform; contiguous buddy pages. */
-		dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO, 11);
+		/* No CMA pool; contiguous pages via migration (4MB for
+		 * 1280x720 test frame; DPP scaler stretches to 1080p). */
+		dp->test_pg = alloc_contig_pages(10, GFP_KERNEL, NUMA_NO_NODE,
+						 NULL);
+		if (!dp->test_pg)
+			dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO, 10);
 		if (!dp->test_pg)
 			return -ENOMEM;
 		dp->test_fb = page_address(dp->test_pg);
 		dp->test_fb_phys = page_to_phys(dp->test_pg);
-		memset32(dp->test_fb, 0x00ff00ff, 1920 * 1080);
+		memset32(dp->test_fb, 0x00ff00ff, 1280 * 720);
 	}
 	dev_info(dp->dev, "decon2 setup fb phys=%pad\n", &dp->test_fb_phys);
 	for (i = 0; i < ARRAY_SIZE(t2s_decon0_template); i++) {
@@ -1527,10 +1531,10 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 			continue;
 		writel(t2s_dpp1_template[i].val, dp->dpp2 + off);
 	}
-	writel(size_val, dp->dpp2 + 0x10);
+	writel((720 << 16) | 1280, dp->dpp2 + 0x10);	/* SRC 1280x720 */
 	writel(size_val, dp->dpp2 + 0x18);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x40);
-	writel(size_val, dp->dpp2 + 0x410);
+	writel((720 << 16) | 1280, dp->dpp2 + 0x410);
 	writel(size_val, dp->dpp2 + 0x418);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x440);
 	/* shadow update: global + win2 */
