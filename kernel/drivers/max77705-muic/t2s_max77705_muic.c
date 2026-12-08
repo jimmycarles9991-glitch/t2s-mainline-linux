@@ -135,9 +135,24 @@ static void t2s_muic_poll(struct work_struct *work)
 		dev_info(&m->i2c->dev, "poll: PD_INT=%02x VDM_INT=%02x CC_INT=%02x\n",
 			 pd_int, vdm_int, cc_int);
 		ret = t2s_muic_bulk_read_opcode(m, buf);
-		if (ret >= 0)
-			dev_info(&m->i2c->dev, "opcode block op=0x%02x data=%32ph\n",
-				 buf[0], buf + 1);
+		if (ret >= 0) {
+			const char *opname = "?";
+
+			switch (buf[0]) {
+			case 0x32: opname = "SRCCAP_REQUEST"; break;
+			case 0x30: opname = "CURRENT_SRCCAP"; break;
+			case 0x31: opname = "GET_SRCCAP"; break;
+			case 0x34: opname = "SEND_GET_REQUEST"; break;
+			case 0x35: opname = "READ_RESPONSE_GET_REQUEST"; break;
+			case 0x48: opname = "VDM_DISCOVER_SET_VDM_REQ"; break;
+			case 0x4b: opname = "VDM_GET_VDM_RESP"; break;
+			case 0x4d: opname = "GET_PD_MESSAGE"; break;
+			case 0x55: opname = "SET_ALTERNATEMODE"; break;
+			case 0x56: opname = "ENABLE_DETECTING_SHORT"; break;
+			}
+			dev_info(&m->i2c->dev, "opcode block op=0x%02x (%s) data=%32ph\n",
+				 buf[0], opname, buf + 1);
+		}
 		t2s_muic_dump_status(m, "poll-status:");
 	}
 	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(500));
@@ -215,6 +230,16 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 		ret = t2s_muic_opcode_write(m, 0x56 /*ENABLE_DETECTING_SHORT*/,
 					    &detect_short, 1);
 		dev_info(&i2c->dev, "ENABLE_DETECTING_SHORT ret %d\n", ret);
+
+		/* Phase 2c: advertise SourceCaps (1x FPDO 5V/1.5A, vendor
+		 * set_src_pdo_data format: num, then PDO LE bytes). */
+		{
+			u8 srccap[] = { 0x01, 0x96, 0x90, 0x01, 0x36 };
+
+			ret = t2s_muic_opcode_write(m, 0x33 /*SET_SRCCAP*/,
+						    srccap, sizeof(srccap));
+			dev_info(&i2c->dev, "SET_SRCCAP ret %d\n", ret);
+		}
 	}
 
 	dbg = debugfs_create_dir("t2s-muic", NULL);
