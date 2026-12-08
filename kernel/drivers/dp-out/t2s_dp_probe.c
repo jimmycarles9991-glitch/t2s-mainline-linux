@@ -43,6 +43,8 @@ struct t2s_dp {
 	void __iomem *decon2;
 	void __iomem *decon_sub;
 	void __iomem *dpp2;
+	void __iomem *winregs;
+	void __iomem *wincon2;
 	void *test_fb;
 	dma_addr_t test_fb_phys;
 	struct page *test_pg;
@@ -1489,6 +1491,9 @@ static void t2s_dp_vidcfg_p3(struct t2s_dp *dp)
 	/* master timing gen on, VIDEO_MODE clear (vendor order) */
 	t2s_dp_rmw(dp, 0x5408, BIT(0), BIT(0));
 	t2s_dp_rmw(dp, 0x5000, BIT(6), 0);
+	/* vendor reg_start: stream enable + VIDEO_EN */
+	t2s_dp_rmw(dp, 0x2010, BIT(0), BIT(0));	/* MST_STREAM_1_ENABLE */
+	t2s_dp_rmw(dp, 0x5404, BIT(0), BIT(0));	/* SST1_VIDEO_ENABLE */
 }
 
 
@@ -1541,8 +1546,36 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	writel((720 << 16) | 1280, dp->dpp2 + 0x410);
 	writel(size_val, dp->dpp2 + 0x418);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x440);
-	/* shadow update: global + win2 */
-	writel(BIT(31) | BIT(2), dp->decon2 + 0x50);
+	/* Mirror to DPP2 channel 1 (win4's channel is unconfirmed) */
+	for (i = 0; i < ARRAY_SIZE(t2s_dpp1_template); i++) {
+		u16 off = t2s_dpp1_template[i].off;
+
+		if (off == 0x0 || off == 0x10 || off == 0x18 || off == 0x40 ||
+		    off == 0x410 || off == 0x418 || off == 0x440)
+			continue;
+		writel(t2s_dpp1_template[i].val, dp->dpp2 + 0x1000 + off);
+	}
+	writel((720 << 16) | 1280, dp->dpp2 + 0x1010);
+	writel(size_val, dp->dpp2 + 0x1018);
+	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x1040);
+	writel((720 << 16) | 1280, dp->dpp2 + 0x1410);
+	writel(size_val, dp->dpp2 + 0x1418);
+	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x1440);
+	/* OF_SIZE_2 (DPIF outfifo) */
+	writel(size_val, dp->decon2 + 0x298);
+	/* Window slot4 (DECON2 dft_win=4): win_regs + wincon enable */
+	if (dp->winregs) {
+		writel(0x102, dp->winregs + 0x4004);
+		writel((1080 - 1) << 16 | (1920 - 1), dp->winregs + 0x4010);
+		writel(0x102, dp->winregs + 0x4804);
+		writel((1080 - 1) << 16 | (1920 - 1), dp->winregs + 0x4810);
+	}
+	if (dp->wincon2) {
+		writel(0x11, dp->wincon2 + 0x4000);
+		writel(0x11, dp->wincon2 + 0x4800);
+	}
+	/* shadow update: global + win4 (+win2/win0 harmless) */
+	writel(BIT(31) | 0x1f, dp->decon2 + 0x50);
 	dev_info(dp->dev, "decon2 setup done\n");
 	return 0;
 }
@@ -1938,8 +1971,21 @@ static int t2s_dp_probe(struct platform_device *pdev)
 		if (IS_ERR(dp->dpp2))
 			dp->dpp2 = NULL;
 	}
-	dev_info(dp->dev, "decon2=%p decon_sub=%p dpp2=%p\n", dp->decon2,
-		 dp->decon_sub, dp->dpp2);
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "winregs");
+	if (res) {
+		dp->winregs = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->winregs))
+			dp->winregs = NULL;
+	}
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "wincon2");
+	if (res) {
+		dp->wincon2 = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->wincon2))
+			dp->wincon2 = NULL;
+	}
+	dev_info(dp->dev, "decon2=%p decon_sub=%p dpp2=%p winregs=%p wincon2=%p\n",
+		 dp->decon2, dp->decon_sub, dp->dpp2, dp->winregs,
+		 dp->wincon2);
 
 	dp->pmu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
 						 "samsung,pmu-syscon");
