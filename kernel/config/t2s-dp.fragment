@@ -4,3 +4,6 @@
 # is developed. Probe-only native driver is built unconditionally via
 # drivers/gpu/drm/Makefile obj-y in build.sh, no config needed for it.
 CONFIG_DRM_UDL=y
+CONFIG_CONTIG_ALLOC=y
+CONFIG_CMA=y
+CONFIG_CMA_AREAS=4
