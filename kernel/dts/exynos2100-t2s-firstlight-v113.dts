@@ -3075,6 +3075,7 @@ sound {
 		aux-sw-oe-gpios = <&gpp13 3 GPIO_ACTIVE_HIGH>;
 		sbu-sw-sel-gpios = <&gpp12 0 GPIO_ACTIVE_HIGH>;
 		usb-dir-gpios = <&gpm17 0 GPIO_ACTIVE_HIGH>;
+		samsung,pmu-syscon = <&pmu_system_controller>;
 		/* v124 stage E: ENABLED for ctrl-only probe reads. The v122
 		 * hang was DPUB being powered down; the s2mpu initcall now
 		 * wakes HSI0/DPUB (stage D flow) and ctrl SYSTEM regs read

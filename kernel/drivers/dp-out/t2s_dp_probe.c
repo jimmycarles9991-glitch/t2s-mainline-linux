@@ -26,8 +26,10 @@
 #include <linux/gpio/consumer.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/regmap.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
 
@@ -37,6 +39,7 @@ struct t2s_dp {
 	void __iomem *phy;
 	struct clk *aclk;
 	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
+	struct regmap *pmu;
 	struct mutex aux_lock;
 	struct dentry *dbg;
 };
@@ -106,7 +109,12 @@ DEFINE_SHOW_ATTRIBUTE(t2s_dp_regs);
 #define DP_AUX_CMD_STATUS	(0x0f << 8)
 #define DP_AUX_MONITOR_2	0x101c
 #define DP_AUX_RX_DATA0		0x1040
-#define DP_DPCD_READ		0x9
+#define DP_AUX_TX_DATA0		0x1030
+#define DP_AUX_ADDR_ONLY	0x100C
+#define DP_AUX_I2C_WRITE	0x4
+#define DP_AUX_I2C_READ		0x5
+#define DP_AUX_DPCD_WRITE	0x8
+#define DP_AUX_DPCD_READ	0x9
 
 static void t2s_dp_rmw(struct t2s_dp *dp, unsigned int off, u32 mask, u32 val)
 {
@@ -115,55 +123,193 @@ static void t2s_dp_rmw(struct t2s_dp *dp, unsigned int off, u32 mask, u32 val)
 	writel((v & ~mask) | (val & mask), dp->ctrl + off);
 }
 
-static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
+static void t2s_phy_rmw(struct t2s_dp *dp, unsigned int off, u32 mask, u32 val)
 {
-	int attempt, ret = -EIO;
-	u32 i;
+	u32 v = readl(dp->phy + off);
 
-	if (len < 1 || len > 16)
-		return -EINVAL;
-	mutex_lock(&dp->aux_lock);
-	/* PCS + AUX function enables (vendor displayport_reg_function_enable subset) */
-	t2s_dp_rmw(dp, 0x18, BIT(1) | BIT(0), BIT(1) | BIT(0));
-	for (attempt = 0; attempt < 3 && ret; attempt++) {
-		u32 cnt = 5000, state, m1, m2;
+	writel((v & ~mask) | (val & mask), dp->phy + off);
+}
 
-		t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_COMM, DP_DPCD_READ << 28);
-		t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_ADDR, addr << 8);
+/* DP PHY bring-up (vendor displayport_reg_phy_init_setting +
+ * phy_mode_setting for pin D, plus PMU isolation release).
+ * MUST set isolation before touching the PHY window: reads on an
+ * isolated PHY hang the interconnect (observed repeatedly). */
+static void t2s_dp_phy_init(struct t2s_dp *dp)
+{
+	int dir = dp->usb_dir ? gpiod_get_value(dp->usb_dir) : 0;
+	u32 mux;
+
+	if (dir < 0)
+		dir = 0;
+	/* vendor: dp_sw_sel = !usb_dir; pin D + sw_sel -> LN3|LN2 (0xC),
+	 * else LN1|LN0 (0x3). */
+	mux = dir ? 0x3 : 0xC;
+
+	if (dp->pmu)
+		regmap_update_bits(dp->pmu, 0x730, BIT(0), BIT(0));
+	if (!dp->phy)
+		return;
+
+	t2s_phy_rmw(dp, 0x2f4, 0x3, 0x3);	/* CMN00BD: deassert resets */
+	t2s_phy_rmw(dp, 0x20, 0x08, 0x00);	/* CMN0008: OVRD_AUX_EN off */
+	t2s_phy_rmw(dp, 0x20, 0x04, 0x04);	/* CMN0008: AUX_EN on */
+	t2s_phy_rmw(dp, 0x28, 0x78, 0x78);	/* CMN000A: AUX TX level max */
+	t2s_phy_rmw(dp, 0x624, 0xF0, 0xF0);	/* CMN0189 */
+	t2s_phy_rmw(dp, 0x178, 0x0E, 0x02);	/* CMN005E */
+	t2s_phy_rmw(dp, 0x650, 0x10, 0x10);	/* CMN0194 */
+	t2s_phy_rmw(dp, 0x2C4, 0xFF, 0x10);	/* CMN00B1 */
+	t2s_phy_rmw(dp, 0x2B0, 0x1F, 0x02);	/* CMN00AC/B/C/D clk divs */
+	t2s_phy_rmw(dp, 0x2B4, 0x1F, 0x02);
+	t2s_phy_rmw(dp, 0x2B8, 0x1F, 0x02);
+	t2s_phy_rmw(dp, 0x2BC, 0x1F, 0x02);
+	t2s_phy_rmw(dp, 0x414, 0x03, 0x01);	/* CMN0105 */
+	t2s_phy_rmw(dp, 0x144, 0x40, 0x40);	/* CMN0051: ROPLL_EN */
+	t2s_phy_rmw(dp, 0x2E0, 0x0F, mux);	/* CMN00B8: lane mux sel */
+	t2s_phy_rmw(dp, 0x2E4, 0x0F, mux);	/* CMN00B9: lane enables */
+	/* SST video function enables (vendor function_enable) */
+	t2s_dp_rmw(dp, 0x1c, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, 0x20, BIT(0), BIT(0));
+}
+
+static int t2s_dp_aux_xfer_once(struct t2s_dp *dp, u32 comm, u32 addr20,
+				u32 len, const u8 *tx, u8 *rx, bool addr_only)
+{
+	u32 cnt = 5000, state, m1, m2, i;
+
+	t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_COMM, comm << 28);
+	t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_ADDR, addr20 << 8);
+	if (len)
 		t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_LEN, len - 1);
-		t2s_dp_rmw(dp, DP_AUX_BUF_CLEAR, BIT(0), BIT(0));
-		t2s_dp_rmw(dp, DP_AUX_CMD_CONTROL, DP_AUX_DEFER_EN, DP_AUX_DEFER_EN);
-		t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_TOUT_MODE, DP_AUX_TOUT_MODE);
-		t2s_dp_rmw(dp, DP_AUX_TRAN_START, BIT(0), BIT(0));
-		do {
-			state = readl(dp->ctrl + DP_AUX_TRAN_START) & BIT(0);
-			if (state)
-				usleep_range(10, 11);
-			cnt--;
-		} while (state && cnt);
-		if (!cnt) {
-			dev_err(dp->dev, "AUX_TRAN_START timeout\n");
-			ret = -ETIMEDOUT;
-			break;
-		}
-		m1 = readl(dp->ctrl + DP_AUX_MONITOR_1);
-		m2 = readl(dp->ctrl + DP_AUX_MONITOR_2);
-		if ((m1 & DP_AUX_CMD_STATUS) || m2) {
-			dev_info(dp->dev, "AUX attempt %d status m1=%#x m2=%#x\n",
-				 attempt, m1, m2);
-			msleep(10);
-			continue;
-		}
+	if (tx) {
+		for (i = 0; i < len; i++)
+			t2s_dp_rmw(dp, DP_AUX_TX_DATA0 + (i / 4) * 4,
+				   0xffu << ((i % 4) * 8),
+				   (u32)tx[i] << ((i % 4) * 8));
+	}
+	t2s_dp_rmw(dp, DP_AUX_BUF_CLEAR, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, DP_AUX_CMD_CONTROL, DP_AUX_DEFER_EN, DP_AUX_DEFER_EN);
+	t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_TOUT_MODE, DP_AUX_TOUT_MODE);
+	if (addr_only)
+		t2s_dp_rmw(dp, DP_AUX_ADDR_ONLY, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, DP_AUX_TRAN_START, BIT(0), BIT(0));
+	do {
+		state = readl(dp->ctrl + DP_AUX_TRAN_START) & BIT(0);
+		if (state)
+			usleep_range(10, 11);
+		cnt--;
+	} while (state && cnt);
+	if (addr_only)
+		t2s_dp_rmw(dp, DP_AUX_ADDR_ONLY, BIT(0), 0);
+	if (!cnt)
+		return -ETIMEDOUT;
+	m1 = readl(dp->ctrl + DP_AUX_MONITOR_1);
+	m2 = readl(dp->ctrl + DP_AUX_MONITOR_2);
+	if ((m1 & DP_AUX_CMD_STATUS) || m2) {
+		dev_info(dp->dev, "AUX xfer comm=%#x status m1=%#x m2=%#x\n",
+			 comm, m1, m2);
+		return -EIO;
+	}
+	if (rx) {
 		for (i = 0; i < len; i++) {
 			u32 w = readl(dp->ctrl + DP_AUX_RX_DATA0 + (i / 4) * 4);
 
-			buf[i] = (w >> ((i % 4) * 8)) & 0xff;
+			rx[i] = (w >> ((i % 4) * 8)) & 0xff;
 		}
-		ret = 0;
+	}
+	return 0;
+}
+
+static int t2s_dp_aux_xfer(struct t2s_dp *dp, u32 comm, u32 addr20, u32 len,
+			   const u8 *tx, u8 *rx, bool addr_only)
+{
+	int attempt, ret = -EIO;
+
+	if (len > 16)
+		return -EINVAL;
+	mutex_lock(&dp->aux_lock);
+	t2s_dp_phy_init(dp);
+	/* PCS + AUX function enables (vendor function_enable subset) */
+	t2s_dp_rmw(dp, 0x18, BIT(1) | BIT(0), BIT(1) | BIT(0));
+	for (attempt = 0; attempt < 3 && ret; attempt++) {
+		ret = t2s_dp_aux_xfer_once(dp, comm, addr20, len, tx, rx,
+					   addr_only);
+		if (ret)
+			msleep(10);
 	}
 	mutex_unlock(&dp->aux_lock);
 	return ret;
 }
+
+static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
+{
+	return t2s_dp_aux_xfer(dp, DP_AUX_DPCD_READ, addr, len, NULL, buf,
+			       false);
+}
+
+/* EDID block 0 via I2C-over-AUX (vendor displayport_reg_edid_read):
+ * addr-only probe, offset write, 16-byte read chunks, addr-only stop. */
+static int t2s_dp_edid_read(struct t2s_dp *dp, u8 *buf)
+{
+	u8 offset = 0;
+	int ret = -EIO, i, attempt;
+
+	for (attempt = 0; attempt < 3; attempt++) {
+		ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_WRITE, 0x50, 0, NULL,
+				      NULL, true);
+		if (ret)
+			continue;
+		ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_WRITE, 0x50, 1, &offset,
+				      NULL, false);
+		if (ret)
+			continue;
+		for (i = 0; i < 128; i += 16) {
+			ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_READ, 0x50, 16,
+					      NULL, buf + i, false);
+			if (ret)
+				break;
+		}
+		if (ret)
+			continue;
+		ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_WRITE, 0x50, 0, NULL,
+				      NULL, true);
+		if (!ret)
+			return 0;
+	}
+	return ret;
+}
+
+static int t2s_dp_mux_on(struct t2s_dp *dp, int orient);
+
+static ssize_t t2s_dp_edid_write(struct file *f, const char __user *ubuf,
+				 size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	u8 edid[128];
+	unsigned int sum = 0;
+	int ret, i;
+
+	t2s_dp_mux_on(dp, -1);
+	ret = t2s_dp_edid_read(dp, edid);
+	if (ret) {
+		dev_info(dp->dev, "EDID read ret %d\n", ret);
+		return ret;
+	}
+	for (i = 0; i < 128; i++)
+		sum += edid[i];
+	dev_info(dp->dev, "EDID block0 ok csum256=%u mfr=%02x%02x prod=%02x%02x serial=%08x ver=%d.%d ext=%d\n",
+		 sum & 0xff, edid[8], edid[9], edid[10], edid[11],
+		 edid[12] | (edid[13] << 8) | (edid[14] << 16) | (edid[15] << 24),
+		 edid[18], edid[19], edid[126]);
+	print_hex_dump(KERN_INFO, "t2s-dp EDID: ", DUMP_PREFIX_OFFSET, 16, 1,
+		       edid, 128, false);
+	return len;
+}
+
+static const struct file_operations t2s_dp_edid_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_edid_write,
+};
 
 static int t2s_dp_mux_on(struct t2s_dp *dp, int orient)
 {
@@ -285,6 +431,14 @@ static int t2s_dp_probe(struct platform_device *pdev)
 			return PTR_ERR(dp->phy);
 	}
 
+	dp->pmu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
+						 "samsung,pmu-syscon");
+	if (IS_ERR(dp->pmu)) {
+		dev_warn(dp->dev, "no PMU syscon (%ld), PHY isolation skipped\n",
+			 PTR_ERR(dp->pmu));
+		dp->pmu = NULL;
+	}
+
 	dp->aclk = devm_clk_get(&pdev->dev, "aclk");
 	if (IS_ERR(dp->aclk)) {
 		dev_warn(dp->dev, "no aclk (%ld), reading anyway\n",
@@ -332,6 +486,8 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_aux_read_fops);
 		debugfs_create_file("phytest", 0444, dp->dbg, dp,
 				    &t2s_dp_phytest_fops);
+		debugfs_create_file("edid", 0200, dp->dbg, dp,
+				    &t2s_dp_edid_fops);
 	}
 
 	return 0;
