@@ -96,7 +96,6 @@ struct t2s_muic {
 	u8 dp_pin;		/* selected DP pin assignment letter */
 	struct delayed_work poll_work;
 	struct work_struct pd_work;
-	struct work_struct vdm_work;
 	struct work_struct attn_work;
 	bool use_irq;
 };
@@ -187,6 +186,22 @@ static int t2s_muic_opcode_sync(struct t2s_muic *m, u8 opcode,
 	return ret;
 }
 
+/* Sync opcode with one retry on timeout: FW posts can take >3s
+ * while the contract is still settling. */
+static int t2s_muic_sync_retry(struct t2s_muic *m, u8 opcode,
+			       const u8 *data, u8 len, u8 *resp)
+{
+	int ret = t2s_muic_opcode_sync(m, opcode, data, len, resp);
+
+	if (ret == -ETIMEDOUT) {
+		msleep(200);
+		ret = t2s_muic_opcode_sync(m, opcode, data, len, resp);
+	}
+	return ret;
+}
+
+static void t2s_muic_vdm_run(struct t2s_muic *m);
+
 static void t2s_muic_dump_status(struct t2s_muic *m, const char *tag)
 {
 	dev_info(&m->i2c->dev,
@@ -226,52 +241,65 @@ static void t2s_muic_pd_work(struct work_struct *work)
 	struct t2s_muic *m = container_of(work, struct t2s_muic, pd_work);
 	u8 resp[MUIC_OPCODE_BLOCK];
 	int num, ret;
+	bool need_caps = m->src_cap_pending;
 
-	if (!m->src_cap_pending)
-		return;
 	m->src_cap_pending = false;
+	if (!need_caps && !m->contract_done)
+		return;
 
-	/* FW posts GET_SRCCAP unsolicited on SourceCap receipt; use the
-	 * captured post if present, else request it explicitly. */
-	mutex_lock(&m->op_lock);
-	if (m->op_seen == MUIC_OP_GET_SRCCAP) {
-		memcpy(resp, m->op_resp, MUIC_OPCODE_BLOCK);
-		ret = 0;
-	} else {
-		ret = -EAGAIN;
-	}
-	mutex_unlock(&m->op_lock);
-	if (ret) {
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_GET_SRCCAP, NULL, 0, resp);
+	/* Caps fetch+select only when we still owe the FW a selection.
+	 * If FW already auto-contracted (PS_RDY seen first), skip to
+	 * the VDM sequence — running both works concurrently races
+	 * the single FW mailbox and times everything out. */
+	if (need_caps && !m->contract_done) {
+		/* FW posts GET_SRCCAP unsolicited on SourceCap receipt;
+		 * use the captured post if present, else request it. */
+		mutex_lock(&m->op_lock);
+		if (m->op_seen == MUIC_OP_GET_SRCCAP) {
+			memcpy(resp, m->op_resp, MUIC_OPCODE_BLOCK);
+			ret = 0;
+		} else {
+			ret = -EAGAIN;
+		}
+		mutex_unlock(&m->op_lock);
+		if (ret)
+			ret = t2s_muic_sync_retry(m, MUIC_OP_GET_SRCCAP,
+						  NULL, 0, resp);
 		if (ret) {
 			dev_info(&m->i2c->dev, "GET_SRCCAP sync ret %d\n", ret);
-			return;
+			goto check_contract;
 		}
-	}
-	num = resp[1] >> 5;
-	dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n", num,
-		 num * 4 > 28 ? 28 : num * 4, resp + 2);
-	/* resp[2..5] = PDO1 LE; 0xFF.. / all-zero = no caps cached. */
-	if (num > 7 || (resp[2] == 0xff && resp[3] == 0xff)) {
-		dev_info(&m->i2c->dev, "SRCCAPS empty (ff), skip select\n");
-		return;
-	}
-	if (num > 0) {
-		u8 sel = 0x01;
+		num = resp[1] >> 5;
+		dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n", num,
+			 num * 4 > 28 ? 28 : num * 4, resp + 2);
+		/* resp[2..5] = PDO1 LE; 0xFF.. = no caps cached. */
+		if (num > 7 || (resp[2] == 0xff && resp[3] == 0xff)) {
+			dev_info(&m->i2c->dev, "SRCCAPS empty (ff), skip select\n");
+			goto check_contract;
+		}
+		if (num > 0) {
+			u8 sel = 0x01;
 
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST, &sel, 1, resp);
-		dev_info(&m->i2c->dev, "SRCCAP_REQUEST select ret %d result=0x%02x\n",
-			 ret, ret ? 0xff : resp[1]);
-		/* Vendor retries on SinkTxNg(0xFE)/NotReady(0xFF): the first
-		 * select right after SourceCap usually races FW readiness. */
-		if (!ret && (resp[1] == 0xfe || resp[1] == 0xff)) {
-			dev_info(&m->i2c->dev, "SRCCAP_REQUEST retry\n");
-			msleep(300);
-			ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST,
-						   &sel, 1, resp);
-			dev_info(&m->i2c->dev, "SRCCAP_REQUEST retry ret %d result=0x%02x\n",
+			ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST, &sel, 1, resp);
+			dev_info(&m->i2c->dev, "SRCCAP_REQUEST select ret %d result=0x%02x\n",
 				 ret, ret ? 0xff : resp[1]);
+			/* Vendor retries on SinkTxNg(0xFE)/NotReady(0xFF):
+			 * first select right after SourceCap races FW. */
+			if (!ret && (resp[1] == 0xfe || resp[1] == 0xff)) {
+				dev_info(&m->i2c->dev, "SRCCAP_REQUEST retry\n");
+				msleep(300);
+				ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST,
+							   &sel, 1, resp);
+				dev_info(&m->i2c->dev, "SRCCAP_REQUEST retry ret %d result=0x%02x\n",
+					 ret, ret ? 0xff : resp[1]);
+			}
 		}
+	}
+
+check_contract:
+	if (m->contract_done && !m->vdm_started) {
+		m->vdm_started = true;
+		t2s_muic_vdm_run(m);
 	}
 }
 
@@ -284,36 +312,32 @@ static u32 t2s_muic_vdm_vdo1(const u8 *resp)
 
 static int t2s_muic_vdm_fetch(struct t2s_muic *m, u8 cmd_id, u8 *resp)
 {
-	return t2s_muic_opcode_sync(m, MUIC_OP_GET_VDM_RESP, &cmd_id, 1, resp);
+	return t2s_muic_sync_retry(m, MUIC_OP_GET_VDM_RESP, &cmd_id, 1, resp);
 }
 
 /* DP alt-mode entry sequence (vendor max77705_alternate.c process flow):
  * SET_ALTERNATEMODE(SRC_VDM) -> Discover Identity -> Discover SVIDs ->
  * Discover Modes -> Enter Mode -> fetch DP Status -> Configure (pin
  * from status multi-function preference + modes support mask). */
-static void t2s_muic_vdm_work(struct work_struct *work)
+static void t2s_muic_vdm_run(struct t2s_muic *m)
 {
-	struct t2s_muic *m = container_of(work, struct t2s_muic, vdm_work);
 	u8 resp[MUIC_OPCODE_BLOCK];
 	u8 mode;
 	u32 modes_vdo = 0, status_vdo = 0;
 	u8 pin_mask, w_data = 0;
 	int ret;
 
-	if (!m->contract_done)
-		return;
-
 	/* Enable FW alt-mode VDM path (without this, SET_VDM_REQ TX
 	 * returns SinkTxNg 0xFE). */
 	mode = MUIC_ALTMODE_SRC_VDM;
-	ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_ALTERNATEMODE, &mode, 1, resp);
+	ret = t2s_muic_sync_retry(m, MUIC_OP_SET_ALTERNATEMODE, &mode, 1, resp);
 	dev_info(&m->i2c->dev, "ALT_MODE SRC_VDM ret %d\n", ret);
 
 	/* Discover Identity: byte=NumVDO1|ACK<<3=0x09, hdr 0xFF008001 */
 	{
 		static const u8 pl[] = { 0x09, 0x01, 0x80, 0x00, 0xff };
 
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		ret = t2s_muic_sync_retry(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
 		if (ret) {
 			dev_info(&m->i2c->dev, "VDM DiscoverId ret %d\n", ret);
 			return;
@@ -328,7 +352,7 @@ static void t2s_muic_vdm_work(struct work_struct *work)
 	{
 		static const u8 pl[] = { 0x09, 0x02, 0x80, 0x00, 0xff };
 
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		ret = t2s_muic_sync_retry(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
 		if (ret) {
 			dev_info(&m->i2c->dev, "VDM DiscoverSVIDs ret %d\n", ret);
 			return;
@@ -344,7 +368,7 @@ static void t2s_muic_vdm_work(struct work_struct *work)
 	{
 		static const u8 pl[] = { 0x09, 0x03, 0x81, 0x01, 0xff };
 
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		ret = t2s_muic_sync_retry(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
 		if (ret) {
 			dev_info(&m->i2c->dev, "VDM DiscoverModes ret %d\n", ret);
 			return;
@@ -360,7 +384,7 @@ static void t2s_muic_vdm_work(struct work_struct *work)
 	{
 		static const u8 pl[] = { 0x09, 0x04, 0x81, 0x01, 0xff };
 
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		ret = t2s_muic_sync_retry(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
 		if (ret) {
 			dev_info(&m->i2c->dev, "VDM EnterMode ret %d\n", ret);
 			return;
@@ -407,7 +431,7 @@ static void t2s_muic_vdm_work(struct work_struct *work)
 	{
 		u8 pl[] = { 0x0a, 0x11, 0x81, 0x01, 0xff, 0x06, w_data, 0x00, 0x00 };
 
-		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		ret = t2s_muic_sync_retry(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
 		if (ret) {
 			dev_info(&m->i2c->dev, "VDM Configure ret %d\n", ret);
 			return;
@@ -469,10 +493,7 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 		} else if (ev == MUIC_PD_PSRDY) {
 			m->contract_done = true;
 			dev_info(&m->i2c->dev, "PD CONTRACT established (PS_RDY)\n");
-			if (!m->vdm_started) {
-				m->vdm_started = true;
-				schedule_work(&m->vdm_work);
-			}
+			schedule_work(&m->pd_work);
 		} else if (ev == MUIC_PD_ATTENTION) {
 			schedule_work(&m->attn_work);
 		}
@@ -607,7 +628,6 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	init_waitqueue_head(&m->op_wq);
 	INIT_DELAYED_WORK(&m->poll_work, t2s_muic_poll);
 	INIT_WORK(&m->pd_work, t2s_muic_pd_work);
-	INIT_WORK(&m->vdm_work, t2s_muic_vdm_work);
 	INIT_WORK(&m->attn_work, t2s_muic_attn_work);
 	i2c_set_clientdata(i2c, m);
 
@@ -713,7 +733,6 @@ static void t2s_muic_remove(struct i2c_client *i2c)
 
 	cancel_delayed_work_sync(&m->poll_work);
 	cancel_work_sync(&m->pd_work);
-	cancel_work_sync(&m->vdm_work);
 	cancel_work_sync(&m->attn_work);
 }
 
