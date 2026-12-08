@@ -156,10 +156,27 @@ static void t2s_muic_poll(struct work_struct *work)
 			}
 			dev_info(&m->i2c->dev, "opcode block op=0x%02x (%s) data=%32ph\n",
 				 buf[0], opname, buf + 1);
+			if (buf[0] == 0x4d) {	/* GET_PD_MESSAGE */
+				u16 hdr = buf[1] | (buf[2] << 8);
+				int type = hdr & 0x1f;
+				int nobj = (hdr >> 12) & 7;
+
+				dev_info(&m->i2c->dev,
+					 "PDMSG type=%d nobj=%d hdr=0x%04x objs=%*ph\n",
+					 type, nobj, hdr, nobj * 4, buf + 3);
+				if (type == 1 && nobj > 0) {	/* SourceCap: select PDO1 (5V) */
+					u8 sel = 0x01;
+					int r2;
+
+					r2 = t2s_muic_opcode_write(m, 0x32, &sel, 1);
+					dev_info(&m->i2c->dev,
+						 "SRCCAP_REQUEST select PDO1 ret %d\n", r2);
+				}
+			}
 		}
 		t2s_muic_dump_status(m, "poll-status:");
 	}
-	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(500));
+	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(100));
 }
 
 static int t2s_muic_regs_show(struct seq_file *s, void *v)
