@@ -1455,7 +1455,9 @@ static int t2s_dp_mux_on(struct t2s_dp *dp, int orient)
 		if (dir < 0)
 			dir = 0;
 		sbu = dir;
-		pn = dir;
+		/* Empirically AUX works iff pn_inv == sbu_sel ^ dir
+		 * (vendor never sets PN_INV; with sbu=dir this is 0). */
+		pn = sbu ^ dir;
 	}
 	if (dp->sbu_sel)
 		gpiod_set_value(dp->sbu_sel, sbu);
