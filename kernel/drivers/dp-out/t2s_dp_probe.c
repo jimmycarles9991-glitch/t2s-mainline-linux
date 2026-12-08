@@ -1431,9 +1431,10 @@ static const struct { u16 off; u32 val; } t2s_dpp1_template[] = {
 };
 static void t2s_dp_vidcfg_p0(struct t2s_dp *dp)
 {
-	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB, +sync pol */
+	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB.
+	 * Vendor SYNC_POSITIVE == 0 (fields are active-low encoded). */
 	t2s_dp_rmw(dp, 0x5400, (1 << 7) | (0x07 << 4) | (0x03 << 2) | 0x3,
-		   (1 << 4) | 0x3);
+		   (1 << 4));
 	writel(2200, dp->ctrl + 0x5414);	/* H total */
 	writel(1125, dp->ctrl + 0x5418);	/* V total */
 	writel(88, dp->ctrl + 0x541c);		/* H front porch */
@@ -1522,10 +1523,14 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	writel(0x8, dp->decon2 + 0x200);		/* NOCOMP_DPIF */
 	writel(size_val, dp->decon2 + 0x220);	/* BLD_BG size */
 	writel(size_val, dp->decon2 + 0x290);	/* OF_SIZE_0 */
+	/* Video mode (template has panel command mode bit8=1) + DP trigger */
+	writel(readl(dp->decon2 + 0x20) & ~BIT(8), dp->decon2 + 0x20);
+	writel(0x3070, dp->decon2 + 0x30);	/* TRIG_CON (Android value) */
 	for (i = 0; i < ARRAY_SIZE(t2s_dpp1_template); i++) {
 		u16 off = t2s_dpp1_template[i].off;
 
-		if (off == 0x10 || off == 0x18 || off == 0x40 ||
+		/* Skip CON (DPP2 native 0x40000000 differs from DPP1) */
+		if (off == 0x0 || off == 0x10 || off == 0x18 || off == 0x40 ||
 		    off == 0x410 || off == 0x418 || off == 0x440)
 			continue;
 		writel(t2s_dpp1_template[i].val, dp->dpp2 + off);
