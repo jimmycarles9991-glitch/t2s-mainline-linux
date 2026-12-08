@@ -176,6 +176,10 @@ static int t2s_dp_aux_xfer_once(struct t2s_dp *dp, u32 comm, u32 addr20,
 {
 	u32 cnt = 5000, state, m1, m2, i;
 
+	/* Vendor order: buf_clr, defer, timeout, then comm/addr/len/tx. */
+	t2s_dp_rmw(dp, DP_AUX_BUF_CLEAR, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, DP_AUX_CMD_CONTROL, DP_AUX_DEFER_EN, DP_AUX_DEFER_EN);
+	t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_TOUT_MODE, DP_AUX_TOUT_MODE);
 	t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_COMM, comm << 28);
 	t2s_dp_rmw(dp, DP_AUX_REQ_CONTROL, DP_AUX_REQ_ADDR, addr20 << 8);
 	if (len)
@@ -186,9 +190,6 @@ static int t2s_dp_aux_xfer_once(struct t2s_dp *dp, u32 comm, u32 addr20,
 				   0xffu << ((i % 4) * 8),
 				   (u32)tx[i] << ((i % 4) * 8));
 	}
-	t2s_dp_rmw(dp, DP_AUX_BUF_CLEAR, BIT(0), BIT(0));
-	t2s_dp_rmw(dp, DP_AUX_CMD_CONTROL, DP_AUX_DEFER_EN, DP_AUX_DEFER_EN);
-	t2s_dp_rmw(dp, DP_AUX_CONTROL, DP_AUX_TOUT_MODE, DP_AUX_TOUT_MODE);
 	if (addr_only)
 		t2s_dp_rmw(dp, DP_AUX_ADDR_ONLY, BIT(0), BIT(0));
 	t2s_dp_rmw(dp, DP_AUX_TRAN_START, BIT(0), BIT(0));
@@ -250,6 +251,7 @@ static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
  * addr-only probe, offset write, 16-byte read chunks, addr-only stop. */
 static int t2s_dp_edid_read(struct t2s_dp *dp, u8 *buf)
 {
+	u8 tmp[144];
 	u8 offset = 0;
 	int ret = -EIO, i, attempt;
 
@@ -262,9 +264,11 @@ static int t2s_dp_edid_read(struct t2s_dp *dp, u8 *buf)
 				      NULL, false);
 		if (ret)
 			continue;
-		for (i = 0; i < 128; i += 16) {
+		/* Read 144B: observed sink/HW prepends one junk byte
+		 * (0x86) before EDID byte0 on this dock. */
+		for (i = 0; i < 144; i += 16) {
 			ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_READ, 0x50, 16,
-					      NULL, buf + i, false);
+					      NULL, tmp + i, false);
 			if (ret)
 				break;
 		}
@@ -272,8 +276,20 @@ static int t2s_dp_edid_read(struct t2s_dp *dp, u8 *buf)
 			continue;
 		ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_WRITE, 0x50, 0, NULL,
 				      NULL, true);
-		if (!ret)
-			return 0;
+		if (ret)
+			continue;
+		if (tmp[0] == 0x00 && tmp[1] == 0xff) {
+			memcpy(buf, tmp, 128);
+		} else if (tmp[1] == 0x00 && tmp[2] == 0xff) {
+			dev_info(dp->dev, "EDID shifted by 1 (first=0x%02x), compensating\n",
+				 tmp[0]);
+			memcpy(buf, tmp + 1, 128);
+		} else {
+			dev_info(dp->dev, "EDID header invalid: %02x %02x %02x\n",
+				 tmp[0], tmp[1], tmp[2]);
+			continue;
+		}
+		return 0;
 	}
 	return ret;
 }
