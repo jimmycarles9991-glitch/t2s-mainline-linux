@@ -1503,10 +1503,8 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	if (!dp->test_fb) {
 		/* No CMA pool; contiguous pages via migration (4MB for
 		 * 1280x720 test frame; DPP scaler stretches to 1080p). */
-		dp->test_pg = alloc_contig_pages(10, GFP_KERNEL, NUMA_NO_NODE,
-						 NULL);
-		if (!dp->test_pg)
-			dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO, 10);
+		dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO |
+					  __GFP_RETRY_MAYFAIL | __GFP_COMP, 10);
 		if (!dp->test_pg)
 			return -ENOMEM;
 		dp->test_fb = page_address(dp->test_pg);
