@@ -44,6 +44,7 @@ struct t2s_dp {
 	void __iomem *dpp2;
 	void *test_fb;
 	dma_addr_t test_fb_phys;
+	struct page *test_pg;
 	struct clk *aclk;
 	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
 	struct regmap *pmu;
@@ -1499,10 +1500,12 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
 	if (!dp->test_fb) {
-		dp->test_fb = dma_alloc_coherent(dp->dev, 1920 * 1080 * 4,
-						 &dp->test_fb_phys, GFP_KERNEL);
-		if (!dp->test_fb)
+		/* No CMA pool on this platform; contiguous buddy pages. */
+		dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO, 11);
+		if (!dp->test_pg)
 			return -ENOMEM;
+		dp->test_fb = page_address(dp->test_pg);
+		dp->test_fb_phys = page_to_phys(dp->test_pg);
 		memset32(dp->test_fb, 0x00ff00ff, 1920 * 1080);
 	}
 	dev_info(dp->dev, "decon2 setup fb phys=%pad\n", &dp->test_fb_phys);
