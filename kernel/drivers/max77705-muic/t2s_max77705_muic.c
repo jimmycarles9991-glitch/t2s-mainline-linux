@@ -131,8 +131,14 @@ static int t2s_muic_opcode_sync(struct t2s_muic *m, u8 opcode,
 		mutex_unlock(&m->op_lock);
 		return ret;
 	}
+	/* Drop op_lock while waiting: the IRQ handler needs it to post
+	 * the response. Holding it across the wait deadlocks until
+	 * timeout (observed: every sync burned 3s, PD events processed
+	 * seconds late -> FW HardReset). */
+	mutex_unlock(&m->op_lock);
 	ret = wait_event_timeout(m->op_wq, m->op_seen == opcode,
 				 msecs_to_jiffies(3000));
+	mutex_lock(&m->op_lock);
 	if (ret > 0 || m->op_seen == opcode) {
 		if (resp)
 			memcpy(resp, m->op_resp, MUIC_OPCODE_BLOCK);
