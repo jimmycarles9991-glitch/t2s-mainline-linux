@@ -135,7 +135,7 @@ static void t2s_phy_rmw(struct t2s_dp *dp, unsigned int off, u32 mask, u32 val)
  * phy_mode_setting for pin D, plus PMU isolation release).
  * MUST set isolation before touching the PHY window: reads on an
  * isolated PHY hang the interconnect (observed repeatedly). */
-static void t2s_dp_phy_init(struct t2s_dp *dp)
+static void t2s_dp_phy_setting(struct t2s_dp *dp)
 {
 	int dir = dp->usb_dir ? gpiod_get_value(dp->usb_dir) : 0;
 	u32 mux;
@@ -151,7 +151,6 @@ static void t2s_dp_phy_init(struct t2s_dp *dp)
 	if (!dp->phy)
 		return;
 
-	t2s_phy_rmw(dp, 0x2f4, 0x3, 0x3);	/* CMN00BD: deassert resets */
 	t2s_phy_rmw(dp, 0x20, 0x08, 0x00);	/* CMN0008: OVRD_AUX_EN off */
 	t2s_phy_rmw(dp, 0x20, 0x04, 0x04);	/* CMN0008: AUX_EN on */
 	t2s_phy_rmw(dp, 0x28, 0x78, 0x78);	/* CMN000A: AUX TX level max */
@@ -170,6 +169,33 @@ static void t2s_dp_phy_init(struct t2s_dp *dp)
 	/* SST video function enables (vendor function_enable) */
 	t2s_dp_rmw(dp, 0x1c, BIT(0), BIT(0));
 	t2s_dp_rmw(dp, 0x20, BIT(0), BIT(0));
+	/* SW function enable (vendor reg_init sw_function_en(1)) */
+	t2s_dp_rmw(dp, 0x14, BIT(0), BIT(0));
+}
+
+static void t2s_dp_phy_init(struct t2s_dp *dp)
+{
+	t2s_dp_phy_setting(dp);
+	if (dp->phy)
+		t2s_phy_rmw(dp, 0x2f4, 0x3, 0x3);	/* CMN00BD: deassert resets */
+}
+
+/* Vendor phy_mode_setting SER bits for pin D (TRSV0413/0813). */
+static void t2s_dp_phy_mode_setting(struct t2s_dp *dp)
+{
+	int dir = dp->usb_dir ? gpiod_get_value(dp->usb_dir) : 0;
+
+	if (dir < 0)
+		dir = 0;
+	if (!dp->phy)
+		return;
+	if (!dir) {	/* dp_sw_sel=1 */
+		t2s_phy_rmw(dp, 0x104c, 0xA1, 0x01);
+		t2s_phy_rmw(dp, 0x204c, 0xA1, 0xA1);
+	} else {
+		t2s_phy_rmw(dp, 0x104c, 0xA1, 0xA1);
+		t2s_phy_rmw(dp, 0x204c, 0xA1, 0x01);
+	}
 }
 
 static int t2s_dp_aux_xfer_once(struct t2s_dp *dp, u32 comm, u32 addr20,
@@ -1147,11 +1173,22 @@ static int t2s_dp_train(struct t2s_dp *dp)
 		dpcd_rate = rate_code == 2 ? 0x14 : rate_code == 1 ? 0x0a : 0x06;
 		total = 0;
 
-		/* PHY + ctrl link config */
+		/* Vendor sequence: phy_reset(1) -> init_setting ->
+		 * set_link_bw -> mode_setting -> lane_count ->
+		 * sleep 60us -> phy_reset(0). */
+		if (dp->phy) {
+			t2s_phy_rmw(dp, 0x2f4, 0x3, 0x0);	/* assert resets */
+			udelay(2);
+		}
+		t2s_dp_phy_setting(dp);
 		t2s_phy_rmw(dp, 0x2E4, 0x30, rate_code << 4);	/* CMN00B9 bw */
+		t2s_dp_phy_mode_setting(dp);
 		writel(lanes, dp->ctrl + 0x10);			/* lane count */
 		if (enh)
 			t2s_dp_rmw(dp, 0x5000, BIT(5), BIT(5));	/* SST1 enh mode */
+		usleep_range(60, 70);
+		if (dp->phy)
+			t2s_phy_rmw(dp, 0x2f4, 0x3, 0x3);	/* deassert resets */
 		laneset[0] = dpcd_rate;
 		laneset[1] = lanes | (enh ? 0x80 : 0);
 		ret = t2s_dp_dpcd_write(dp, 0x00100, laneset, 2);
