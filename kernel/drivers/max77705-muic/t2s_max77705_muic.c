@@ -126,51 +126,92 @@ static void t2s_muic_poll(struct work_struct *work)
 {
 	struct t2s_muic *m = container_of(work, struct t2s_muic, poll_work.work);
 	int pd_int = t2s_muic_read(m, MUIC_PD_INT);
+	int uic_int = t2s_muic_read(m, MUIC_UIC_INT);
 	int vdm_int = t2s_muic_read(m, MUIC_VDM_INT);
 	int cc_int = t2s_muic_read(m, MUIC_CC_INT);
 
-	if (pd_int > 0 || vdm_int > 0 || cc_int > 0) {
+	if (pd_int > 0 || uic_int > 0 || vdm_int > 0 || cc_int > 0) {
 		u8 buf[MUIC_OPCODE_BLOCK];
 		int ret;
 
-		dev_info(&m->i2c->dev, "poll: PD_INT=%02x VDM_INT=%02x CC_INT=%02x\n",
-			 pd_int, vdm_int, cc_int);
-		/* Give FW a moment to post the response mailbox on PDMsgI. */
-		if (pd_int & 0x80)
-			msleep(20);
-		ret = t2s_muic_bulk_read_opcode(m, buf);
-		if (ret >= 0) {
-			const char *opname = "?";
+		dev_info(&m->i2c->dev, "poll: PD=%02x UIC=%02x VDM=%02x CC=%02x\n",
+			 pd_int, uic_int, vdm_int, cc_int);
 
-			switch (buf[0]) {
-			case 0x32: opname = "SRCCAP_REQUEST"; break;
-			case 0x30: opname = "CURRENT_SRCCAP"; break;
-			case 0x31: opname = "GET_SRCCAP"; break;
-			case 0x34: opname = "SEND_GET_REQUEST"; break;
-			case 0x35: opname = "READ_RESPONSE_GET_REQUEST"; break;
-			case 0x48: opname = "VDM_DISCOVER_SET_VDM_REQ"; break;
-			case 0x4b: opname = "VDM_GET_VDM_RESP"; break;
-			case 0x4d: opname = "GET_PD_MESSAGE"; break;
-			case 0x55: opname = "SET_ALTERNATEMODE"; break;
-			case 0x56: opname = "ENABLE_DETECTING_SHORT"; break;
+		/* Vendor pdmsg_irq reads PD_STATUS0 (event code) first;
+		 * that appears to ack/release the FW mailbox post. */
+		if (pd_int & 0x80) {
+			int ev = t2s_muic_read(m, MUIC_PD_STATUS0);
+			const char *evname = "?";
+
+			switch (ev) {
+			case 0x00: evname = "Nothing_happened"; break;
+			case 0x01: evname = "Sink_PD_PSRdy_received"; break;
+			case 0x04: evname = "Source_PD_PSRdy_Sent"; break;
+			case 0x0b: evname = "SRC_CAP_RECEIVED"; break;
+			case 0x11: evname = "VDM_Attention"; break;
+			case 0x16: evname = "HARDRESET_RECEIVED"; break;
+			case 0x19: evname = "HARDRESET_SENT"; break;
 			}
-			dev_info(&m->i2c->dev, "opcode block op=0x%02x (%s) data=%32ph\n",
-				 buf[0], opname, buf + 1);
-			if (buf[0] == 0x4d) {	/* GET_PD_MESSAGE */
-				u16 hdr = buf[1] | (buf[2] << 8);
-				int type = hdr & 0x1f;
-				int nobj = (hdr >> 12) & 7;
+			dev_info(&m->i2c->dev, "PD event 0x%02x (%s)\n", ev, evname);
+			if (ev == 0x0b) {	/* SRC_CAP_RECEIVED: fetch caps */
+				ret = t2s_muic_opcode_write(m, 0x31, NULL, 0);
+				dev_info(&m->i2c->dev, "GET_SRCCAP write ret %d\n", ret);
+			}
+		}
 
-				dev_info(&m->i2c->dev,
-					 "PDMSG type=%d nobj=%d hdr=0x%04x objs=%*ph\n",
-					 type, nobj, hdr, nobj * 4, buf + 3);
-				if (type == 1 && nobj > 0) {	/* SourceCap: select PDO1 (5V) */
+		if ((uic_int & 0x80) || vdm_int || (pd_int & 0x80)) {
+			msleep(20);
+			ret = t2s_muic_bulk_read_opcode(m, buf);
+			if (ret >= 0) {
+				const char *opname = "?";
+
+				switch (buf[0]) {
+				case 0x32: opname = "SRCCAP_REQUEST"; break;
+				case 0x30: opname = "CURRENT_SRCCAP"; break;
+				case 0x31: opname = "GET_SRCCAP"; break;
+				case 0x34: opname = "SEND_GET_REQUEST"; break;
+				case 0x35: opname = "READ_RESPONSE_GET_REQUEST"; break;
+				case 0x48: opname = "VDM_DISCOVER_SET_VDM_REQ"; break;
+				case 0x4b: opname = "VDM_GET_VDM_RESP"; break;
+				case 0x4d: opname = "GET_PD_MESSAGE"; break;
+				case 0x55: opname = "SET_ALTERNATEMODE"; break;
+				case 0x56: opname = "ENABLE_DETECTING_SHORT"; break;
+				}
+				dev_info(&m->i2c->dev, "opcode block op=0x%02x (%s) data=%32ph\n",
+					 buf[0], opname, buf + 1);
+
+				if (buf[0] == 0x31) {	/* GET_SRCCAP response */
+					int num = buf[1] >> 5;
 					u8 sel = 0x01;
 					int r2;
 
-					r2 = t2s_muic_opcode_write(m, 0x32, &sel, 1);
+					dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n",
+						 num, num * 4 > 28 ? 28 : num * 4, buf + 2);
+					if (num > 0) {
+						r2 = t2s_muic_opcode_write(m, 0x32, &sel, 1);
+						dev_info(&m->i2c->dev,
+							 "SRCCAP_REQUEST select PDO1 ret %d\n", r2);
+					}
+				} else if (buf[0] == 0x32) {
 					dev_info(&m->i2c->dev,
-						 "SRCCAP_REQUEST select PDO1 ret %d\n", r2);
+						 "SRCCAP_REQUEST result=0x%02x (0=ok FE=SinkTxNg FF=NotReady)\n",
+						 buf[1]);
+				} else if (buf[0] == 0x4d) {
+					u16 hdr = buf[1] | (buf[2] << 8);
+					int type = hdr & 0x1f;
+					int nobj = (hdr >> 12) & 7;
+
+					dev_info(&m->i2c->dev,
+						 "PDMSG type=%d nobj=%d hdr=0x%04x objs=%*ph\n",
+						 type, nobj, hdr, nobj * 4, buf + 3);
+					if (type == 1 && nobj > 0) {
+						u8 sel = 0x01;
+						int r2;
+
+						r2 = t2s_muic_opcode_write(m, 0x32, &sel, 1);
+						dev_info(&m->i2c->dev,
+							 "SRCCAP_REQUEST select PDO1 ret %d\n", r2);
+					}
 				}
 			}
 		}
