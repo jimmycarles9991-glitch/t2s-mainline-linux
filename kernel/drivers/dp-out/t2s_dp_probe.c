@@ -1641,6 +1641,18 @@ static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
 		return ret;
 	t2s_dp_route_decon2_dp(dp);
 	t2s_dp_video_config_1080p60(dp);
+	/* LH channel power (vendor decon_reg_start: lh_p_ch_power(1)
+	 * before direct_on) — SST1_LH_PWR_ON bit4, poll STATUS bit5. */
+	{
+		int cnt;
+
+		t2s_dp_rmw(dp, 0x1c, BIT(4), BIT(4));
+		for (cnt = 20000; cnt && !(readl(dp->ctrl + 0x1c) & BIT(5));
+		     cnt--)
+			udelay(1);
+		dev_info(dp->dev, "vidtest: LH_PWR_ON status=%d (cnt=%d)\n",
+			 !!(readl(dp->ctrl + 0x1c) & BIT(5)), cnt);
+	}
 	ret = t2s_dp_decon2_setup(dp);
 	dev_info(dp->dev, "vidtest: DONE (decon2 setup ret %d)\n", ret);
 	return len;
