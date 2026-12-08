@@ -1832,6 +1832,8 @@ tsp_attn_irq: tsp-attn-irq {
 	muic@25 {
 		compatible = "t2s,max77705-muic";
 		reg = <0x25>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <6 IRQ_TYPE_EDGE_FALLING 0>;
 	};
 };
 

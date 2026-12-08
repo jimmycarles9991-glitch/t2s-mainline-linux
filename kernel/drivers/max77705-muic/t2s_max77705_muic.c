@@ -1,27 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * t2s_max77705_muic.c - MAX77705 MUIC observer (DP-out M4 phase 1).
+ * t2s_max77705_muic.c - MAX77705 MUIC (USB-C PDIC) driver, DP-out M4.
  *
- * The MUIC (USB-C PDIC, I2C 0x25 on the PMIC bus) runs Samsung's PD
- * firmware: attach detection, PD contract and alt-mode VDM exchange
- * are opcode RPCs between AP and MUIC FW (vendor max77705_usbc.c
- * opcode queue). DP Alt Mode entry (needed before AUX reaches a
- * sink) happens in that exchange. This phase-1 driver only:
- *  - reads ID/FW/CC/PD status registers,
- *  - writes the vendor INT_M init masks (MFD probe values),
- *  - polls PD/VDM interrupt regs and dumps opcode-response blocks
- *    the FW posts to the OPCODE_READ mailbox (0x51).
- * No PD responses are sent yet. See docs/DP_OUT.md.
+ * Phase 3 architecture mirrors vendor max77705_usbc/pd: MUIC firmware
+ * runs CC/PD engines; AP talks to it via an opcode mailbox
+ * (write block to reg 0x21, response posted to reg 0x51 block and
+ * signalled via UIC_INT APCmdResI). Threaded IRQ on gpa1-6 (shared
+ * with PMIC/charger cell) dispatches events:
+ *  - APCmdResI: opcode response available in mailbox -> wake sync waiters
+ *  - PDMsgI: PD_STATUS0 event code. SRC_CAP_RECEIVED (0x0B) -> fetch
+ *    caps (GET_SRCCAP 0x31 mailbox post), select PDO1 (SRCCAP_REQUEST
+ *    0x32). Sink_PD_PSRdy_received (0x01) -> contract established.
+ *  - CC_INT: log CC attach state transitions.
+ * Poll work remains as a slow fallback/status dump.
  *
- * Register map: vendor include/linux/usb/typec/maxim/max77705.h.
+ * Register map/opcodes: vendor max77705.h / max77705_usbc.c.
+ * See docs/DP_OUT.md.
  */
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #define MUIC_HW_REV		0x00
@@ -43,13 +48,31 @@
 #define MUIC_PD_INT_M		0x10
 #define MUIC_VDM_INT_M		0x11
 #define MUIC_OPCODE_READ	0x51
-#define MUIC_OPCODE_BLOCK	33	/* 1 opcode byte + 32 data */
+#define MUIC_OPCODE_BLOCK	33
+
+#define MUIC_UIC_APCMDRESI	BIT(7)
+#define MUIC_PD_PDMSG		BIT(7)
+
+#define MUIC_OP_GET_SRCCAP	0x31
+#define MUIC_OP_SRCCAP_REQUEST	0x32
+#define MUIC_OP_SET_SRCCAP	0x33
+#define MUIC_OP_SET_SNKCAP	0x2e
+#define MUIC_OP_SET_ALTERNATEMODE 0x55
+#define MUIC_OP_DETECT_SHORT	0x56
+#define MUIC_OP_CCCTRL1_W	0x0c
 
 struct t2s_muic {
 	struct i2c_client *i2c;
-	struct mutex lock;
+	struct mutex lock;		/* serializes opcode sync + mailbox */
+	struct mutex op_lock;
+	wait_queue_head_t op_wq;
+	u8 op_resp[MUIC_OPCODE_BLOCK];
+	u8 op_seen;
+	bool src_cap_pending;
+	bool contract_done;
 	struct delayed_work poll_work;
-	bool suspended;
+	struct work_struct pd_work;
+	bool use_irq;
 };
 
 static int t2s_muic_read(struct t2s_muic *m, u8 reg)
@@ -57,9 +80,20 @@ static int t2s_muic_read(struct t2s_muic *m, u8 reg)
 	return i2c_smbus_read_byte_data(m->i2c, reg);
 }
 
-/* Vendor opcode mailbox write (max77705_i2c_opcode_write): block write
- * to OPCODE_WRITE (0x21) = [opcode, data...], then OPCODE_WRITE_END
- * (0x41) = 0x00. */
+static int t2s_muic_bulk_read_opcode(struct t2s_muic *m, u8 *buf)
+{
+	u8 reg = MUIC_OPCODE_READ;
+	struct i2c_msg msgs[2] = {
+		{ .addr = m->i2c->addr, .flags = 0, .len = 1, .buf = &reg },
+		{ .addr = m->i2c->addr, .flags = I2C_M_RD,
+		  .len = MUIC_OPCODE_BLOCK, .buf = buf },
+	};
+
+	return i2c_transfer(m->i2c->adapter, msgs, ARRAY_SIZE(msgs));
+}
+
+/* Vendor opcode mailbox write: [reg 0x21][opcode][data...], then
+ * OPCODE_WRITE_END (0x41) = 0x00. */
 static int t2s_muic_opcode_write(struct t2s_muic *m, u8 opcode,
 				 const u8 *data, u8 len)
 {
@@ -69,7 +103,7 @@ static int t2s_muic_opcode_write(struct t2s_muic *m, u8 opcode,
 
 	if (len > 32)
 		return -EINVAL;
-	buf[0] = 0x21;	/* OPCODE_WRITE reg */
+	buf[0] = 0x21;
 	buf[1] = opcode;
 	memcpy(buf + 2, data, len);
 	msg.addr = m->i2c->addr;
@@ -82,28 +116,51 @@ static int t2s_muic_opcode_write(struct t2s_muic *m, u8 opcode,
 	return i2c_smbus_write_byte_data(m->i2c, 0x41, 0x00);
 }
 
-#define MUIC_OPCODE_SET_ALTERNATEMODE	0x55
-#define MUIC_ALTERNATE_MODE_START		0x08	/* 1 << 3 */
-
-static int t2s_muic_bulk_read_opcode(struct t2s_muic *m, u8 *buf)
+/* Synchronous opcode: write, then wait for APCmdResI-posted response
+ * with matching opcode echo (IRQ handler fills op_resp), with a
+ * direct mailbox re-read as fallback on timeout. */
+static int t2s_muic_opcode_sync(struct t2s_muic *m, u8 opcode,
+				const u8 *data, u8 len, u8 *resp)
 {
-	u8 reg = MUIC_OPCODE_READ;
-	struct i2c_msg msgs[2] = {
-		{ .addr = m->i2c->addr, .flags = 0, .len = 1, .buf = &reg },
-		{ .addr = m->i2c->addr, .flags = I2C_M_RD, .len = MUIC_OPCODE_BLOCK,
-		  .buf = buf },
-	};
+	int ret;
 
-	return i2c_transfer(m->i2c->adapter, msgs, ARRAY_SIZE(msgs));
+	mutex_lock(&m->op_lock);
+	m->op_seen = 0;
+	ret = t2s_muic_opcode_write(m, opcode, data, len);
+	if (ret) {
+		mutex_unlock(&m->op_lock);
+		return ret;
+	}
+	ret = wait_event_timeout(m->op_wq, m->op_seen == opcode,
+				 msecs_to_jiffies(500));
+	if (ret > 0 || m->op_seen == opcode) {
+		if (resp)
+			memcpy(resp, m->op_resp, MUIC_OPCODE_BLOCK);
+		ret = 0;
+	} else {
+		u8 buf[MUIC_OPCODE_BLOCK];
+
+		ret = t2s_muic_bulk_read_opcode(m, buf);
+		if (ret >= 0 && buf[0] == opcode) {
+			if (resp)
+				memcpy(resp, buf, MUIC_OPCODE_BLOCK);
+			ret = 0;
+		} else {
+			dev_info(&m->i2c->dev, "opcode 0x%02x sync timeout (mailbox op=0x%02x)\n",
+				 opcode, ret >= 0 ? buf[0] : 0xff);
+			ret = -ETIMEDOUT;
+		}
+	}
+	mutex_unlock(&m->op_lock);
+	return ret;
 }
 
 static void t2s_muic_dump_status(struct t2s_muic *m, const char *tag)
 {
 	dev_info(&m->i2c->dev,
-		 "%s HW_REV=%02x FW=%02x.%02x USBC_STAT1=%02x USBC_STAT2=%02x BC=%02x CC0=%02x CC1=%02x PD0=%02x PD1=%02x INT(uic/cc/pd/vdm)=%02x/%02x/%02x/%02x INTM=%02x/%02x/%02x/%02x\n",
+		 "%s HS=%02x FW=%02x.%02x U1=%02x U2=%02x BC=%02x CC0=%02x CC1=%02x PD0=%02x PD1=%02x\n",
 		 tag,
-		 t2s_muic_read(m, MUIC_HW_REV),
-		 t2s_muic_read(m, MUIC_FW_REV),
+		 t2s_muic_read(m, MUIC_HW_REV), t2s_muic_read(m, MUIC_FW_REV),
 		 t2s_muic_read(m, MUIC_FW_MINOR),
 		 t2s_muic_read(m, MUIC_USBC_STATUS1),
 		 t2s_muic_read(m, MUIC_USBC_STATUS2),
@@ -111,113 +168,103 @@ static void t2s_muic_dump_status(struct t2s_muic *m, const char *tag)
 		 t2s_muic_read(m, MUIC_CC_STATUS0),
 		 t2s_muic_read(m, MUIC_CC_STATUS1),
 		 t2s_muic_read(m, MUIC_PD_STATUS0),
-		 t2s_muic_read(m, MUIC_PD_STATUS1),
-		 t2s_muic_read(m, MUIC_UIC_INT),
-		 t2s_muic_read(m, MUIC_CC_INT),
-		 t2s_muic_read(m, MUIC_PD_INT),
-		 t2s_muic_read(m, MUIC_VDM_INT),
-		 t2s_muic_read(m, MUIC_UIC_INT_M),
-		 t2s_muic_read(m, MUIC_CC_INT_M),
-		 t2s_muic_read(m, MUIC_PD_INT_M),
-		 t2s_muic_read(m, MUIC_VDM_INT_M));
+		 t2s_muic_read(m, MUIC_PD_STATUS1));
+}
+
+static const char *t2s_muic_op_name(u8 op)
+{
+	switch (op) {
+	case 0x32: return "SRCCAP_REQUEST";
+	case 0x30: return "CURRENT_SRCCAP";
+	case 0x31: return "GET_SRCCAP";
+	case 0x34: return "SEND_GET_REQUEST";
+	case 0x35: return "READ_RESPONSE_GET_REQUEST";
+	case 0x48: return "VDM_SET_VDM_REQ";
+	case 0x4b: return "VDM_GET_VDM_RESP";
+	case 0x4d: return "GET_PD_MESSAGE";
+	case 0x55: return "SET_ALTERNATEMODE";
+	case 0x56: return "ENABLE_DETECTING_SHORT";
+	default: return "?";
+	}
+}
+
+/* PD event work: SourceCap arrived -> fetch caps, select PDO1. */
+static void t2s_muic_pd_work(struct work_struct *work)
+{
+	struct t2s_muic *m = container_of(work, struct t2s_muic, pd_work);
+	u8 resp[MUIC_OPCODE_BLOCK];
+	int num, ret;
+
+	if (!m->src_cap_pending)
+		return;
+	m->src_cap_pending = false;
+
+	ret = t2s_muic_opcode_sync(m, MUIC_OP_GET_SRCCAP, NULL, 0, resp);
+	if (ret) {
+		dev_info(&m->i2c->dev, "GET_SRCCAP sync ret %d\n", ret);
+		return;
+	}
+	num = resp[1] >> 5;
+	dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n", num,
+		 num * 4 > 28 ? 28 : num * 4, resp + 2);
+	if (num > 0) {
+		u8 sel = 0x01;
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST, &sel, 1, resp);
+		dev_info(&m->i2c->dev, "SRCCAP_REQUEST select ret %d result=0x%02x\n",
+			 ret, ret ? 0xff : resp[1]);
+	}
+}
+
+static irqreturn_t t2s_muic_irq(int irq, void *data)
+{
+	struct t2s_muic *m = data;
+	int uic = t2s_muic_read(m, MUIC_UIC_INT);
+	int cc = t2s_muic_read(m, MUIC_CC_INT);
+	int pd = t2s_muic_read(m, MUIC_PD_INT);
+	int vdm = t2s_muic_read(m, MUIC_VDM_INT);
+
+	if (uic < 0 && cc < 0 && pd < 0 && vdm < 0)
+		return IRQ_NONE;
+
+	if (uic & MUIC_UIC_APCMDRESI) {
+		u8 buf[MUIC_OPCODE_BLOCK];
+
+		if (t2s_muic_bulk_read_opcode(m, buf) >= 0) {
+			mutex_lock(&m->op_lock);
+			memcpy(m->op_resp, buf, MUIC_OPCODE_BLOCK);
+			m->op_seen = buf[0];
+			mutex_unlock(&m->op_lock);
+			dev_info(&m->i2c->dev, "opcode post op=0x%02x (%s) data=%32ph\n",
+				 buf[0], t2s_muic_op_name(buf[0]), buf + 1);
+			wake_up(&m->op_wq);
+		}
+	}
+	if (pd & MUIC_PD_PDMSG) {
+		int ev = t2s_muic_read(m, MUIC_PD_STATUS0);
+
+		dev_info(&m->i2c->dev, "PD event 0x%02x\n", ev);
+		if (ev == 0x0b) {	/* SRC_CAP_RECEIVED */
+			m->src_cap_pending = true;
+			schedule_work(&m->pd_work);
+		} else if (ev == 0x01) {	/* Sink_PD_PSRdy_received */
+			m->contract_done = true;
+			dev_info(&m->i2c->dev, "PD CONTRACT established (PS_RDY)\n");
+		}
+	}
+	if (cc > 0 || vdm > 0)
+		dev_info(&m->i2c->dev, "irq CC=%02x VDM=%02x UIC=%02x PD=%02x\n",
+			 cc, vdm, uic, pd);
+	return IRQ_HANDLED;
 }
 
 static void t2s_muic_poll(struct work_struct *work)
 {
 	struct t2s_muic *m = container_of(work, struct t2s_muic, poll_work.work);
-	int pd_int = t2s_muic_read(m, MUIC_PD_INT);
-	int uic_int = t2s_muic_read(m, MUIC_UIC_INT);
-	int vdm_int = t2s_muic_read(m, MUIC_VDM_INT);
-	int cc_int = t2s_muic_read(m, MUIC_CC_INT);
 
-	if (pd_int > 0 || uic_int > 0 || vdm_int > 0 || cc_int > 0) {
-		u8 buf[MUIC_OPCODE_BLOCK];
-		int ret;
-
-		dev_info(&m->i2c->dev, "poll: PD=%02x UIC=%02x VDM=%02x CC=%02x\n",
-			 pd_int, uic_int, vdm_int, cc_int);
-
-		/* Vendor pdmsg_irq reads PD_STATUS0 (event code) first;
-		 * that appears to ack/release the FW mailbox post. */
-		if (pd_int & 0x80) {
-			int ev = t2s_muic_read(m, MUIC_PD_STATUS0);
-			const char *evname = "?";
-
-			switch (ev) {
-			case 0x00: evname = "Nothing_happened"; break;
-			case 0x01: evname = "Sink_PD_PSRdy_received"; break;
-			case 0x04: evname = "Source_PD_PSRdy_Sent"; break;
-			case 0x0b: evname = "SRC_CAP_RECEIVED"; break;
-			case 0x11: evname = "VDM_Attention"; break;
-			case 0x16: evname = "HARDRESET_RECEIVED"; break;
-			case 0x19: evname = "HARDRESET_SENT"; break;
-			}
-			dev_info(&m->i2c->dev, "PD event 0x%02x (%s)\n", ev, evname);
-			if (ev == 0x0b) {	/* SRC_CAP_RECEIVED: fetch caps */
-				ret = t2s_muic_opcode_write(m, 0x31, NULL, 0);
-				dev_info(&m->i2c->dev, "GET_SRCCAP write ret %d\n", ret);
-			}
-		}
-
-		if ((uic_int & 0x80) || vdm_int || (pd_int & 0x80)) {
-			msleep(20);
-			ret = t2s_muic_bulk_read_opcode(m, buf);
-			if (ret >= 0) {
-				const char *opname = "?";
-
-				switch (buf[0]) {
-				case 0x32: opname = "SRCCAP_REQUEST"; break;
-				case 0x30: opname = "CURRENT_SRCCAP"; break;
-				case 0x31: opname = "GET_SRCCAP"; break;
-				case 0x34: opname = "SEND_GET_REQUEST"; break;
-				case 0x35: opname = "READ_RESPONSE_GET_REQUEST"; break;
-				case 0x48: opname = "VDM_DISCOVER_SET_VDM_REQ"; break;
-				case 0x4b: opname = "VDM_GET_VDM_RESP"; break;
-				case 0x4d: opname = "GET_PD_MESSAGE"; break;
-				case 0x55: opname = "SET_ALTERNATEMODE"; break;
-				case 0x56: opname = "ENABLE_DETECTING_SHORT"; break;
-				}
-				dev_info(&m->i2c->dev, "opcode block op=0x%02x (%s) data=%32ph\n",
-					 buf[0], opname, buf + 1);
-
-				if (buf[0] == 0x31) {	/* GET_SRCCAP response */
-					int num = buf[1] >> 5;
-					u8 sel = 0x01;
-					int r2;
-
-					dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n",
-						 num, num * 4 > 28 ? 28 : num * 4, buf + 2);
-					if (num > 0) {
-						r2 = t2s_muic_opcode_write(m, 0x32, &sel, 1);
-						dev_info(&m->i2c->dev,
-							 "SRCCAP_REQUEST select PDO1 ret %d\n", r2);
-					}
-				} else if (buf[0] == 0x32) {
-					dev_info(&m->i2c->dev,
-						 "SRCCAP_REQUEST result=0x%02x (0=ok FE=SinkTxNg FF=NotReady)\n",
-						 buf[1]);
-				} else if (buf[0] == 0x4d) {
-					u16 hdr = buf[1] | (buf[2] << 8);
-					int type = hdr & 0x1f;
-					int nobj = (hdr >> 12) & 7;
-
-					dev_info(&m->i2c->dev,
-						 "PDMSG type=%d nobj=%d hdr=0x%04x objs=%*ph\n",
-						 type, nobj, hdr, nobj * 4, buf + 3);
-					if (type == 1 && nobj > 0) {
-						u8 sel = 0x01;
-						int r2;
-
-						r2 = t2s_muic_opcode_write(m, 0x32, &sel, 1);
-						dev_info(&m->i2c->dev,
-							 "SRCCAP_REQUEST select PDO1 ret %d\n", r2);
-					}
-				}
-			}
-		}
-		t2s_muic_dump_status(m, "poll-status:");
-	}
-	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(100));
+	/* Slow status heartbeat; events are IRQ-driven when available. */
+	t2s_muic_dump_status(m, "poll-status:");
+	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(5000));
 }
 
 static int t2s_muic_regs_show(struct seq_file *s, void *v)
@@ -247,9 +294,7 @@ static int t2s_muic_regs_show(struct seq_file *s, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(t2s_muic_regs);
 
-/* Live opcode experiment: write hex bytes "op d0 d1 ..." to
- * /sys/kernel/debug/t2s-muic/opcode - sends opcode+data to the MUIC
- * mailbox, then logs the response block from dmesg. */
+/* Debugfs opcode experiment (phase 2 tool, kept for bring-up). */
 static ssize_t t2s_muic_opcode_write_file(struct file *f, const char __user *ubuf,
 					  size_t len, loff_t *pos)
 {
@@ -284,18 +329,9 @@ static ssize_t t2s_muic_opcode_write_file(struct file *f, const char __user *ubu
 	}
 	if (n < 1)
 		return -EINVAL;
-	ret = t2s_muic_opcode_write(m, op, data, n - 1);
+	ret = t2s_muic_opcode_sync(m, op, data, n - 1, NULL);
 	dev_info(&m->i2c->dev, "opcode experiment op=0x%02x len=%d ret=%d\n",
 		 op, n - 1, ret);
-	if (!ret) {
-		u8 rbuf[MUIC_OPCODE_BLOCK];
-
-		msleep(100);
-		ret = t2s_muic_bulk_read_opcode(m, rbuf);
-		if (ret >= 0)
-			dev_info(&m->i2c->dev, "opcode resp op=0x%02x data=%32ph\n",
-				 rbuf[0], rbuf + 1);
-	}
 	return ret ? ret : len;
 }
 
@@ -309,15 +345,18 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 {
 	struct t2s_muic *m;
 	struct dentry *dbg;
-	int ret;
+	int ret, irq;
 
 	m = devm_kzalloc(&i2c->dev, sizeof(*m), GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;
 	m->i2c = i2c;
 	mutex_init(&m->lock);
-	i2c_set_clientdata(i2c, m);
+	mutex_init(&m->op_lock);
+	init_waitqueue_head(&m->op_wq);
 	INIT_DELAYED_WORK(&m->poll_work, t2s_muic_poll);
+	INIT_WORK(&m->pd_work, t2s_muic_pd_work);
+	i2c_set_clientdata(i2c, m);
 
 	ret = t2s_muic_read(m, MUIC_HW_REV);
 	if (ret < 0)
@@ -325,50 +364,50 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	dev_info(&i2c->dev, "MUIC present HW_REV=0x%02x FW=0x%02x.%02x\n", ret,
 		 t2s_muic_read(m, MUIC_FW_REV), t2s_muic_read(m, MUIC_FW_MINOR));
 
-	/* Vendor init masks: MFD stage (REG_*_INT_M_INIT) then USBC
-	 * probe final PD_M=0x1C / VDM_M=0xFF. */
+	/* Vendor init masks: MFD stage then USBC probe final values. */
 	i2c_smbus_write_byte_data(i2c, MUIC_UIC_INT_M, 0x04);
 	i2c_smbus_write_byte_data(i2c, MUIC_CC_INT_M, 0x20);
 	i2c_smbus_write_byte_data(i2c, MUIC_PD_INT_M, 0x1C);
 	i2c_smbus_write_byte_data(i2c, MUIC_VDM_INT_M, 0xFF);
 	t2s_muic_dump_status(m, "after-intm-init:");
 
-	/* Phase 2b: vendor max77705_init_opcode(reset=1) sequence:
-	 * CCCTRL1_W (op_ctrl1_w = SrcSnk|SnkSrc|DetEn|DbgEn|AudEn = 0x1F),
-	 * SET_ALTERNATEMODE START, ENABLE_DETECTING_SHORT 0x07.
-	 * (auto_vbus factory opcode skipped - not needed for DP.) */
+	/* Request threaded IRQ (shared PMIC line gpa1-6) if available;
+	 * slow poll remains as fallback either way. */
+	irq = i2c->irq;
+	if (irq > 0) {
+		ret = devm_request_threaded_irq(&i2c->dev, irq, NULL,
+						t2s_muic_irq,
+						IRQF_ONESHOT | IRQF_SHARED,
+						"t2s-max77705-muic", m);
+		if (ret)
+			dev_warn(&i2c->dev, "IRQ %d request failed (%d), polling only\n",
+				 irq, ret);
+		else
+			m->use_irq = true;
+	}
+	dev_info(&i2c->dev, "irq mode: %s\n", m->use_irq ? "threaded" : "poll-only");
+
+	/* Vendor init opcodes: CCCTRL1, altmode, short-detect, caps. */
 	{
 		u8 ccctrl1 = 0x1f;
-		u8 mode = MUIC_ALTERNATE_MODE_START;
+		u8 mode = 0x08;
 		u8 detect_short = 0x07;
+		static const u8 snkcap[] = {
+			0x04, 0x2c, 0x91, 0x01, 0x36, 0xc8, 0xd0, 0x02,
+			0x00, 0xc8, 0x90, 0x41, 0x8b, 0x37, 0x21, 0xdc, 0xc0,
+		};
+		u8 srccap[] = { 0x01, 0x96, 0x90, 0x01, 0x36 };
 
-		ret = t2s_muic_opcode_write(m, 0x0c /*CCCTRL1_W*/, &ccctrl1, 1);
-		dev_info(&i2c->dev, "CCCTRL1_W(0x1f) ret %d\n", ret);
-		ret = t2s_muic_opcode_write(m, MUIC_OPCODE_SET_ALTERNATEMODE,
-					    &mode, 1);
+		ret = t2s_muic_opcode_write(m, MUIC_OP_CCCTRL1_W, &ccctrl1, 1);
+		dev_info(&i2c->dev, "CCCTRL1_W ret %d\n", ret);
+		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_ALTERNATEMODE, &mode, 1);
 		dev_info(&i2c->dev, "SET_ALTERNATEMODE ret %d\n", ret);
-		ret = t2s_muic_opcode_write(m, 0x56 /*ENABLE_DETECTING_SHORT*/,
-					    &detect_short, 1);
+		ret = t2s_muic_opcode_write(m, MUIC_OP_DETECT_SHORT, &detect_short, 1);
 		dev_info(&i2c->dev, "ENABLE_DETECTING_SHORT ret %d\n", ret);
-
-		/* Phase 2e: advertise SinkCaps (vendor max77705_set_snkcap:
-		 * DT blob verbatim - count byte + 4 PDO LE words). Without
-		 * this the FW reports "not in SNK ready state" (0xFF) to
-		 * SRCCAP_REQUEST selects. Then SourceCaps as before. */
-		{
-			static const u8 snkcap[] = {
-				0x04, 0x2c, 0x91, 0x01, 0x36, 0xc8, 0xd0, 0x02,
-				0x00, 0xc8, 0x90, 0x41, 0x8b, 0x37, 0x21, 0xdc, 0xc0,
-			};
-			u8 srccap[] = { 0x01, 0x96, 0x90, 0x01, 0x36 };
-
-			ret = t2s_muic_opcode_write(m, 0x2e /*SET_SNKCAP*/,
-						    snkcap, sizeof(snkcap));
-			dev_info(&i2c->dev, "SET_SNKCAP ret %d\n", ret);
-			ret = t2s_muic_opcode_write(m, 0x33 /*SET_SRCCAP*/,
-						    srccap, sizeof(srccap));
-			dev_info(&i2c->dev, "SET_SRCCAP ret %d\n", ret);
-		}
+		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_SNKCAP, snkcap, sizeof(snkcap));
+		dev_info(&i2c->dev, "SET_SNKCAP ret %d\n", ret);
+		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_SRCCAP, srccap, sizeof(srccap));
+		dev_info(&i2c->dev, "SET_SRCCAP ret %d\n", ret);
 	}
 
 	dbg = debugfs_create_dir("t2s-muic", NULL);
@@ -377,7 +416,7 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 		debugfs_create_file("opcode", 0200, dbg, m, &t2s_muic_opcode_fops);
 	}
 
-	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(500));
+	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(5000));
 	return 0;
 }
 
@@ -386,6 +425,7 @@ static void t2s_muic_remove(struct i2c_client *i2c)
 	struct t2s_muic *m = i2c_get_clientdata(i2c);
 
 	cancel_delayed_work_sync(&m->poll_work);
+	cancel_work_sync(&m->pd_work);
 }
 
 static const struct of_device_id t2s_muic_match[] = {
@@ -404,5 +444,5 @@ static struct i2c_driver t2s_muic_driver = {
 };
 module_i2c_driver(t2s_muic_driver);
 
-MODULE_DESCRIPTION("MAX77705 MUIC observer (DP-out M4 phase 1)");
+MODULE_DESCRIPTION("MAX77705 MUIC PDIC driver (DP-out M4)");
 MODULE_LICENSE("GPL");
