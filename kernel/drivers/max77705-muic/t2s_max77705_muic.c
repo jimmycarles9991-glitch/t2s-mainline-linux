@@ -277,8 +277,9 @@ static void t2s_muic_poll(struct work_struct *work)
 	struct t2s_muic *m = container_of(work, struct t2s_muic, poll_work.work);
 
 	t2s_muic_dispatch(m);
-	schedule_delayed_work(&m->poll_work,
-			      msecs_to_jiffies(m->use_irq ? 5000 : 100));
+	/* Poll-dispatch always at 100ms: IRQ line delivery on this
+	 * platform is unreliable (muxed EINT), mailbox posts are sticky. */
+	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(100));
 }
 
 

@@ -1834,8 +1834,9 @@ tsp_attn_irq: tsp-attn-irq {
 		reg = <0x25>;
 		interrupt-parent = <&gpa1>;
 		interrupts = <6 IRQ_TYPE_EDGE_FALLING 0>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&pmic_irq_pins>;
+		/* No pinctrl-0: applying pmic_irq_pins (EINT func) fails
+		 * probe with -22 on this pinctrl driver (muxed EINTs).
+		 * Poll-dispatch at 100ms is the primary event path. */
 	};
 };
 
