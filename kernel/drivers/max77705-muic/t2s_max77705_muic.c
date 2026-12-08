@@ -132,7 +132,7 @@ static int t2s_muic_opcode_sync(struct t2s_muic *m, u8 opcode,
 		return ret;
 	}
 	ret = wait_event_timeout(m->op_wq, m->op_seen == opcode,
-				 msecs_to_jiffies(500));
+				 msecs_to_jiffies(3000));
 	if (ret > 0 || m->op_seen == opcode) {
 		if (resp)
 			memcpy(resp, m->op_resp, MUIC_OPCODE_BLOCK);
@@ -255,6 +255,10 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 			dev_info(&m->i2c->dev, "opcode post op=0x%02x (%s) data=%32ph\n",
 				 buf[0], t2s_muic_op_name(buf[0]), buf + 1);
 			wake_up(&m->op_wq);
+			if (buf[0] == MUIC_OP_GET_SRCCAP && !m->contract_done) {
+				m->src_cap_pending = true;
+				schedule_work(&m->pd_work);
+			}
 		}
 	}
 	if (cc > 0 || vdm > 0 || uic > 0) {
