@@ -216,20 +216,37 @@ static void t2s_muic_pd_work(struct work_struct *work)
 	}
 }
 
-static irqreturn_t t2s_muic_irq(int irq, void *data)
+/* Shared event dispatch: called from threaded IRQ and from poll work
+ * (fallback). Reads (and thus clears) MUIC interrupt registers. */
+static bool t2s_muic_dispatch(struct t2s_muic *m)
 {
-	struct t2s_muic *m = data;
 	int uic = t2s_muic_read(m, MUIC_UIC_INT);
 	int cc = t2s_muic_read(m, MUIC_CC_INT);
 	int pd = t2s_muic_read(m, MUIC_PD_INT);
 	int vdm = t2s_muic_read(m, MUIC_VDM_INT);
+	bool handled = false;
 
 	if (uic < 0 && cc < 0 && pd < 0 && vdm < 0)
-		return IRQ_NONE;
+		return false;
 
-	if (uic & MUIC_UIC_APCMDRESI) {
+	if ((pd & MUIC_PD_PDMSG)) {
+		int ev = t2s_muic_read(m, MUIC_PD_STATUS0);
+
+		handled = true;
+		dev_info(&m->i2c->dev, "PD event 0x%02x\n", ev);
+		if (ev == 0x0b) {	/* SRC_CAP_RECEIVED */
+			m->src_cap_pending = true;
+			schedule_work(&m->pd_work);
+		} else if (ev == 0x01) {	/* Sink_PD_PSRdy_received */
+			m->contract_done = true;
+			dev_info(&m->i2c->dev, "PD CONTRACT established (PS_RDY)\n");
+		}
+	}
+	if ((uic & MUIC_UIC_APCMDRESI) || vdm) {
 		u8 buf[MUIC_OPCODE_BLOCK];
 
+		handled = true;
+		msleep(20);
 		if (t2s_muic_bulk_read_opcode(m, buf) >= 0) {
 			mutex_lock(&m->op_lock);
 			memcpy(m->op_resp, buf, MUIC_OPCODE_BLOCK);
@@ -240,32 +257,30 @@ static irqreturn_t t2s_muic_irq(int irq, void *data)
 			wake_up(&m->op_wq);
 		}
 	}
-	if (pd & MUIC_PD_PDMSG) {
-		int ev = t2s_muic_read(m, MUIC_PD_STATUS0);
-
-		dev_info(&m->i2c->dev, "PD event 0x%02x\n", ev);
-		if (ev == 0x0b) {	/* SRC_CAP_RECEIVED */
-			m->src_cap_pending = true;
-			schedule_work(&m->pd_work);
-		} else if (ev == 0x01) {	/* Sink_PD_PSRdy_received */
-			m->contract_done = true;
-			dev_info(&m->i2c->dev, "PD CONTRACT established (PS_RDY)\n");
-		}
+	if (cc > 0 || vdm > 0 || uic > 0) {
+		handled = true;
+		dev_info(&m->i2c->dev, "ints UIC=%02x CC=%02x PD=%02x VDM=%02x\n",
+			 uic, cc, pd, vdm);
 	}
-	if (cc > 0 || vdm > 0)
-		dev_info(&m->i2c->dev, "irq CC=%02x VDM=%02x UIC=%02x PD=%02x\n",
-			 cc, vdm, uic, pd);
-	return IRQ_HANDLED;
+	return handled;
+}
+
+static irqreturn_t t2s_muic_irq(int irq, void *data)
+{
+	struct t2s_muic *m = data;
+
+	return t2s_muic_dispatch(m) ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static void t2s_muic_poll(struct work_struct *work)
 {
 	struct t2s_muic *m = container_of(work, struct t2s_muic, poll_work.work);
 
-	/* Slow status heartbeat; events are IRQ-driven when available. */
-	t2s_muic_dump_status(m, "poll-status:");
-	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(5000));
+	t2s_muic_dispatch(m);
+	schedule_delayed_work(&m->poll_work,
+			      msecs_to_jiffies(m->use_irq ? 5000 : 100));
 }
+
 
 static int t2s_muic_regs_show(struct seq_file *s, void *v)
 {

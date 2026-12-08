@@ -1834,6 +1834,8 @@ tsp_attn_irq: tsp-attn-irq {
 		reg = <0x25>;
 		interrupt-parent = <&gpa1>;
 		interrupts = <6 IRQ_TYPE_EDGE_FALLING 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pmic_irq_pins>;
 	};
 };
 
