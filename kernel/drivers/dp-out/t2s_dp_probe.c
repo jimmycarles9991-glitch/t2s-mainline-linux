@@ -137,6 +137,13 @@ static void t2s_phy_rmw(struct t2s_dp *dp, unsigned int off, u32 mask, u32 val)
  * phy_mode_setting for pin D, plus PMU isolation release).
  * MUST set isolation before touching the PHY window: reads on an
  * isolated PHY hang the interconnect (observed repeatedly). */
+/* PHY window access hangs the bus until isolation is released. */
+static void t2s_dp_release_isolation(struct t2s_dp *dp)
+{
+	if (dp->pmu)
+		regmap_update_bits(dp->pmu, 0x730, BIT(0), BIT(0));
+}
+
 static void t2s_dp_phy_setting(struct t2s_dp *dp)
 {
 	int dir = dp->usb_dir ? gpiod_get_value(dp->usb_dir) : 0;
@@ -1144,6 +1151,7 @@ static int t2s_dp_train(struct t2s_dp *dp)
 	u8 rate_code, dpcd_rate;
 	int lanes, enh, tps4, interval, ret, i, total;
 
+	t2s_dp_release_isolation(dp);
 	ret = t2s_dp_dpcd_read(dp, 0x00000, caps, sizeof(caps));
 	if (ret)
 		return ret;
@@ -1428,6 +1436,7 @@ static ssize_t t2s_dp_route_write(struct file *f, const char __user *ubuf,
 	kbuf[len] = 0;
 	step = simple_strtol(kbuf, NULL, 0);
 	dev_info(dp->dev, "route step %ld START\n", step);
+	t2s_dp_release_isolation(dp);
 	switch (step) {
 	case 1:
 		if (!dp->decon2)
@@ -1479,6 +1488,7 @@ static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
 	int ret;
 
 	t2s_dp_mux_on(dp, -1);
+	t2s_dp_release_isolation(dp);
 	t2s_dp_combo_enable(dp);
 	ret = t2s_dp_check_pll_lock(dp);
 	dev_info(dp->dev, "vidtest: LCPLL lock ret %d\n", ret);
