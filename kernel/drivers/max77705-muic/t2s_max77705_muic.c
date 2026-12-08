@@ -57,9 +57,31 @@
 #define MUIC_OP_SRCCAP_REQUEST	0x32
 #define MUIC_OP_SET_SRCCAP	0x33
 #define MUIC_OP_SET_SNKCAP	0x2e
+#define MUIC_OP_CCCTRL1_W	0x0c
+#define MUIC_OP_CTRLREG3_R	0x1c
+#define MUIC_OP_CTRLREG3_W	0x1d
+#define MUIC_OP_SET_VDM_REQ	0x48
+#define MUIC_OP_GET_VDM_RESP	0x4b
 #define MUIC_OP_SET_ALTERNATEMODE 0x55
 #define MUIC_OP_DETECT_SHORT	0x56
-#define MUIC_OP_CCCTRL1_W	0x0c
+
+/* SET_ALTERNATEMODE payloads (vendor MAXIM_ENABLE_ALTERNATE_*) */
+#define MUIC_ALTMODE_SRCCAP	0x01
+#define MUIC_ALTMODE_VDM	0x02
+#define MUIC_ALTMODE_SRC_VDM	0x03
+
+/* VDM command ids for GET_VDM_RESP fetches (vendor max77705_vdm_list) */
+#define MUIC_VDM_DISCOVER_ID	0x01
+#define MUIC_VDM_DISCOVER_SVIDS	0x02
+#define MUIC_VDM_DISCOVER_MODES	0x03
+#define MUIC_VDM_ENTER_MODE	0x04
+#define MUIC_VDM_DP_STATUS	0x10
+#define MUIC_VDM_DP_CONFIGURE	0x11
+
+/* PD event codes (vendor max77705_pdmsg) */
+#define MUIC_PD_PSRDY		0x01
+#define MUIC_PD_SRC_CAP		0x0b
+#define MUIC_PD_ATTENTION	0x11
 
 struct t2s_muic {
 	struct i2c_client *i2c;
@@ -70,8 +92,12 @@ struct t2s_muic {
 	u8 op_seen;
 	bool src_cap_pending;
 	bool contract_done;
+	bool vdm_started;
+	u8 dp_pin;		/* selected DP pin assignment letter */
 	struct delayed_work poll_work;
 	struct work_struct pd_work;
+	struct work_struct vdm_work;
+	struct work_struct attn_work;
 	bool use_irq;
 };
 
@@ -236,7 +262,179 @@ static void t2s_muic_pd_work(struct work_struct *work)
 		ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST, &sel, 1, resp);
 		dev_info(&m->i2c->dev, "SRCCAP_REQUEST select ret %d result=0x%02x\n",
 			 ret, ret ? 0xff : resp[1]);
+		/* Vendor retries on SinkTxNg(0xFE)/NotReady(0xFF): the first
+		 * select right after SourceCap usually races FW readiness. */
+		if (!ret && (resp[1] == 0xfe || resp[1] == 0xff)) {
+			dev_info(&m->i2c->dev, "SRCCAP_REQUEST retry\n");
+			msleep(300);
+			ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST,
+						   &sel, 1, resp);
+			dev_info(&m->i2c->dev, "SRCCAP_REQUEST retry ret %d result=0x%02x\n",
+				 ret, ret ? 0xff : resp[1]);
+		}
 	}
+}
+
+/* GET_VDM_RESP fetch: response block is
+ * [0x4b][cmd][0x8f][len][vdm_header(4)][VDO1(4)]...  VDO1 at resp[8]. */
+static u32 t2s_muic_vdm_vdo1(const u8 *resp)
+{
+	return resp[8] | (resp[9] << 8) | (resp[10] << 16) | (resp[11] << 24);
+}
+
+static int t2s_muic_vdm_fetch(struct t2s_muic *m, u8 cmd_id, u8 *resp)
+{
+	return t2s_muic_opcode_sync(m, MUIC_OP_GET_VDM_RESP, &cmd_id, 1, resp);
+}
+
+/* DP alt-mode entry sequence (vendor max77705_alternate.c process flow):
+ * SET_ALTERNATEMODE(SRC_VDM) -> Discover Identity -> Discover SVIDs ->
+ * Discover Modes -> Enter Mode -> fetch DP Status -> Configure (pin
+ * from status multi-function preference + modes support mask). */
+static void t2s_muic_vdm_work(struct work_struct *work)
+{
+	struct t2s_muic *m = container_of(work, struct t2s_muic, vdm_work);
+	u8 resp[MUIC_OPCODE_BLOCK];
+	u8 mode;
+	u32 modes_vdo = 0, status_vdo = 0;
+	u8 pin_mask, w_data = 0;
+	int ret;
+
+	if (!m->contract_done)
+		return;
+
+	/* Enable FW alt-mode VDM path (without this, SET_VDM_REQ TX
+	 * returns SinkTxNg 0xFE). */
+	mode = MUIC_ALTMODE_SRC_VDM;
+	ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_ALTERNATEMODE, &mode, 1, resp);
+	dev_info(&m->i2c->dev, "ALT_MODE SRC_VDM ret %d\n", ret);
+
+	/* Discover Identity: byte=NumVDO1|ACK<<3=0x09, hdr 0xFF008001 */
+	{
+		static const u8 pl[] = { 0x09, 0x01, 0x80, 0x00, 0xff };
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		if (ret) {
+			dev_info(&m->i2c->dev, "VDM DiscoverId ret %d\n", ret);
+			return;
+		}
+		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DISCOVER_ID, resp);
+		if (!ret)
+			dev_info(&m->i2c->dev, "VDM Identity VID=0x%04x\n",
+				 t2s_muic_vdm_vdo1(resp) & 0xffff);
+	}
+
+	/* Discover SVIDs: hdr 0xFF008002; look for DP SVID 0xFF01 */
+	{
+		static const u8 pl[] = { 0x09, 0x02, 0x80, 0x00, 0xff };
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		if (ret) {
+			dev_info(&m->i2c->dev, "VDM DiscoverSVIDs ret %d\n", ret);
+			return;
+		}
+		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DISCOVER_SVIDS, resp);
+		if (!ret)
+			dev_info(&m->i2c->dev, "VDM SVIDs VDO1=0x%08x\n",
+				 t2s_muic_vdm_vdo1(resp));
+	}
+	msleep(50);
+
+	/* Discover Modes (DP SVID, objpos1): hdr 0xFF018103 */
+	{
+		static const u8 pl[] = { 0x09, 0x03, 0x81, 0x01, 0xff };
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		if (ret) {
+			dev_info(&m->i2c->dev, "VDM DiscoverModes ret %d\n", ret);
+			return;
+		}
+		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DISCOVER_MODES, resp);
+		if (!ret) {
+			modes_vdo = t2s_muic_vdm_vdo1(resp);
+			dev_info(&m->i2c->dev, "VDM Modes VDO=0x%08x\n", modes_vdo);
+		}
+	}
+
+	/* Enter DP mode: hdr 0xFF018104 */
+	{
+		static const u8 pl[] = { 0x09, 0x04, 0x81, 0x01, 0xff };
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		if (ret) {
+			dev_info(&m->i2c->dev, "VDM EnterMode ret %d\n", ret);
+			return;
+		}
+		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_ENTER_MODE, resp);
+		dev_info(&m->i2c->dev, "VDM EnterMode fetch ret %d\n", ret);
+	}
+	msleep(100);
+
+	/* DP Status (dock posts it via Attention after Enter Mode). */
+	ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DP_STATUS, resp);
+	if (!ret) {
+		status_vdo = t2s_muic_vdm_vdo1(resp);
+		dev_info(&m->i2c->dev, "DP Status VDO=0x%08x conn=%d en=%d multi=%d hpd=%d/%d\n",
+			 status_vdo, status_vdo & 3, (status_vdo >> 3) & 1,
+			 (status_vdo >> 4) & 1, (status_vdo >> 7) & 1,
+			 (status_vdo >> 8) & 1);
+	}
+
+	/* Pin selection, vendor order: multi -> D,B,F,C,E,A;
+	 * else C,E,A,D,B,F. Mask from Modes VDO DFP(byte2)|UFP(byte3). */
+	pin_mask = ((modes_vdo >> 8) & 0xff) | ((modes_vdo >> 16) & 0xff);
+	{
+		static const u8 pref_multi[] = { 0x08, 0x02, 0x20, 0x04, 0x10, 0x01 };
+		static const u8 pref_single[] = { 0x04, 0x10, 0x01, 0x08, 0x02, 0x20 };
+		const u8 *pref = ((status_vdo >> 4) & 1) ? pref_multi : pref_single;
+		int i;
+
+		for (i = 0; i < 6; i++) {
+			if (pin_mask & pref[i]) {
+				w_data = pref[i];
+				break;
+			}
+		}
+		if (!w_data)
+			w_data = 0x08;	/* fallback: pin D */
+		m->dp_pin = 'A' + (31 - __builtin_clz(w_data));
+	}
+	dev_info(&m->i2c->dev, "DP Configure pin %c (mask=0x%02x w_data=0x%02x)\n",
+		 m->dp_pin, pin_mask, w_data);
+
+	/* Configure: NumVDO2|ACK<<3=0x0A, hdr 0xFF018111,
+	 * cfg VDO = SEL=2 | DPv1.3(bit2) | pin<<8(UFP_U_as_UFP_D). */
+	{
+		u8 pl[] = { 0x0a, 0x11, 0x81, 0x01, 0xff, 0x06, w_data, 0x00, 0x00 };
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_SET_VDM_REQ, pl, sizeof(pl), resp);
+		if (ret) {
+			dev_info(&m->i2c->dev, "VDM Configure ret %d\n", ret);
+			return;
+		}
+		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DP_CONFIGURE, resp);
+		dev_info(&m->i2c->dev, "DP ALT MODE CONFIGURED pin %c (fetch ret %d)\n",
+			 m->dp_pin, ret);
+	}
+}
+
+/* Attention arrived: refresh DP Status and log HPD state. */
+static void t2s_muic_attn_work(struct work_struct *work)
+{
+	struct t2s_muic *m = container_of(work, struct t2s_muic, attn_work);
+	u8 resp[MUIC_OPCODE_BLOCK];
+	u32 st;
+	int ret;
+
+	ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DP_STATUS, resp);
+	if (ret) {
+		dev_info(&m->i2c->dev, "Attention status fetch ret %d\n", ret);
+		return;
+	}
+	st = t2s_muic_vdm_vdo1(resp);
+	dev_info(&m->i2c->dev, "DP Attention Status=0x%08x conn=%d en=%d multi=%d HPD=%d IRQ=%d\n",
+		 st, st & 3, (st >> 3) & 1, (st >> 4) & 1, (st >> 7) & 1,
+		 (st >> 8) & 1);
 }
 
 /* Shared event dispatch: called from threaded IRQ and from poll work
@@ -265,12 +463,18 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 
 		handled = true;
 		dev_info(&m->i2c->dev, "PD event 0x%02x\n", ev);
-		if (ev == 0x0b) {	/* SRC_CAP_RECEIVED */
+		if (ev == MUIC_PD_SRC_CAP) {
 			m->src_cap_pending = true;
 			schedule_work(&m->pd_work);
-		} else if (ev == 0x01) {	/* Sink_PD_PSRdy_received */
+		} else if (ev == MUIC_PD_PSRDY) {
 			m->contract_done = true;
 			dev_info(&m->i2c->dev, "PD CONTRACT established (PS_RDY)\n");
+			if (!m->vdm_started) {
+				m->vdm_started = true;
+				schedule_work(&m->vdm_work);
+			}
+		} else if (ev == MUIC_PD_ATTENTION) {
+			schedule_work(&m->attn_work);
 		}
 	}
 	if ((uic & MUIC_UIC_APCMDRESI) || vdm) {
@@ -403,6 +607,8 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	init_waitqueue_head(&m->op_wq);
 	INIT_DELAYED_WORK(&m->poll_work, t2s_muic_poll);
 	INIT_WORK(&m->pd_work, t2s_muic_pd_work);
+	INIT_WORK(&m->vdm_work, t2s_muic_vdm_work);
+	INIT_WORK(&m->attn_work, t2s_muic_attn_work);
 	i2c_set_clientdata(i2c, m);
 
 	ret = t2s_muic_read(m, MUIC_HW_REV);
@@ -438,10 +644,12 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 
 	/* Vendor init opcodes in pd_init/init_opcode order:
 	 * disable_auto_vbus (FACTORY_TEST 0x54=0), FW_AUTOIBUS AT_OFF
-	 * (0x57=1), CCCTRL1_W, altmode, short-detect, caps. */
+	 * (0x57=1), CCCTRL1_W, short-detect, caps. Altmode (0x55) is
+	 * sent later at contract time with SRC_VDM payload (0x03);
+	 * the raw ALTERNATE_MODE_START bitmask (0x08) is not a valid
+	 * FW payload and silently disables VDM TX (SinkTxNg). */
 	{
 		u8 ccctrl1 = 0x1f;
-		u8 mode = 0x08;
 		u8 detect_short = 0x07;
 		u8 zero = 0x00;
 		u8 autoibus_off = 0x01;
@@ -459,14 +667,34 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 		dev_info(&i2c->dev, "FW_AUTOIBUS_AT_OFF ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OP_CCCTRL1_W, &ccctrl1, 1);
 		dev_info(&i2c->dev, "CCCTRL1_W ret %d\n", ret);
-		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_ALTERNATEMODE, &mode, 1);
-		dev_info(&i2c->dev, "SET_ALTERNATEMODE ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OP_DETECT_SHORT, &detect_short, 1);
 		dev_info(&i2c->dev, "ENABLE_DETECTING_SHORT ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_SNKCAP, snkcap, sizeof(snkcap));
 		dev_info(&i2c->dev, "SET_SNKCAP ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_SRCCAP, srccap, sizeof(srccap));
 		dev_info(&i2c->dev, "SET_SRCCAP ret %d\n", ret);
+	}
+
+	/* Vendor probe end: pdic_manual_ccopen_request(0) clears the
+	 * CTRLREG3 lock_error_en bit. If left set, the FW CC engine
+	 * never latches an attach (observed live 2026-12-08). */
+	{
+		u8 resp[MUIC_OPCODE_BLOCK];
+		u8 clr;
+
+		ret = t2s_muic_opcode_sync(m, MUIC_OP_CTRLREG3_R, NULL, 0, resp);
+		if (!ret && (resp[1] & 0x02)) {
+			u8 was = resp[1];
+
+			clr = was & ~0x02;
+			ret = t2s_muic_opcode_sync(m, MUIC_OP_CTRLREG3_W,
+						   &clr, 1, resp);
+			dev_info(&i2c->dev, "CTRLREG3 lock clear ret %d (was 0x%02x)\n",
+				 ret, was);
+		} else {
+			dev_info(&i2c->dev, "CTRLREG3 lock bit clear (val=0x%02x ret=%d)\n",
+				 ret ? 0 : resp[1], ret);
+		}
 	}
 
 	dbg = debugfs_create_dir("t2s-muic", NULL);
@@ -485,6 +713,8 @@ static void t2s_muic_remove(struct i2c_client *i2c)
 
 	cancel_delayed_work_sync(&m->poll_work);
 	cancel_work_sync(&m->pd_work);
+	cancel_work_sync(&m->vdm_work);
+	cancel_work_sync(&m->attn_work);
 }
 
 static const struct of_device_id t2s_muic_match[] = {
