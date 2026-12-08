@@ -352,6 +352,255 @@ static const struct file_operations t2s_dp_edid_fops = {
 	.write = t2s_dp_edid_write,
 };
 
+/* ---- Link training (vendor displayport_full_link_training subset,
+ * 2 lanes, pin D; rates tried HBR2 -> HBR -> RBR). ---- */
+static const u8 t2s_phy_tune[4][4][5] = {
+	{{0x23,0x10,0x42,0x82,0x00},{0x28,0x15,0x42,0x82,0x00},
+	 {0x27,0x17,0x43,0x82,0x00},{0x2B,0x1B,0x43,0x83,0x30}},
+	{{0x27,0x10,0x42,0x82,0x00},{0x2B,0x14,0x42,0x83,0x30},
+	 {0x2B,0x18,0x43,0x83,0x30},{0x2B,0x18,0x43,0x83,0x30}},
+	{{0x27,0x10,0x43,0x83,0x30},{0x2B,0x17,0x43,0x83,0x38},
+	 {0x2B,0x17,0x43,0x83,0x38},{0x2B,0x17,0x43,0x83,0x38}},
+	{{0x2B,0x10,0x43,0x83,0x30},{0x2B,0x10,0x43,0x83,0x30},
+	 {0x2B,0x10,0x43,0x83,0x30},{0x2B,0x10,0x43,0x83,0x30}},
+};
+
+static void t2s_dp_phy_tune_lane(struct t2s_dp *dp, int lane, int amp, int pre)
+{
+	static const unsigned int base[] = { 0x810, 0x1010, 0x1810, 0x2010 };
+	int i;
+
+	if (amp > 3)
+		amp = 3;
+	if (pre > 3)
+		pre = 3;
+	for (i = 0; i < 5; i++)
+		writel(t2s_phy_tune[amp][pre][i], dp->phy + base[lane] + i * 4);
+}
+
+/* Pin D voltage/preemphasis apply (vendor mapping). */
+static void t2s_dp_apply_levels(struct t2s_dp *dp, u8 *volt, u8 *pre)
+{
+	int dir = dp->usb_dir ? gpiod_get_value(dp->usb_dir) : 0;
+
+	if (dir < 0)
+		dir = 0;
+	if (!dir) {	/* dp_sw_sel=1: phy lanes 2,3 */
+		t2s_dp_phy_tune_lane(dp, 2, volt[1], pre[1]);
+		t2s_dp_phy_tune_lane(dp, 3, volt[0], pre[0]);
+	} else {	/* phy lanes 0,1 */
+		t2s_dp_phy_tune_lane(dp, 0, volt[0], pre[0]);
+		t2s_dp_phy_tune_lane(dp, 1, volt[1], pre[1]);
+	}
+}
+
+static int t2s_dp_dpcd_write(struct t2s_dp *dp, u32 addr, const u8 *data, u32 len)
+{
+	return t2s_dp_aux_xfer(dp, DP_AUX_DPCD_WRITE, addr, len, data, NULL,
+			       false);
+}
+
+static int t2s_dp_dpcd_read(struct t2s_dp *dp, u32 addr, u8 *data, u32 len)
+{
+	return t2s_dp_aux_xfer(dp, DP_AUX_DPCD_READ, addr, len, NULL, data,
+			       false);
+}
+
+static void t2s_dp_set_pattern(struct t2s_dp *dp, u32 pcs_val, u32 bypass)
+{
+	t2s_dp_rmw(dp, 0x3008, 0x07, 0);			/* quality pat off */
+	t2s_dp_rmw(dp, 0x3000, 0x07 << 4, pcs_val << 4);	/* PCS pattern */
+	t2s_dp_rmw(dp, 0x3000, BIT(0), bypass ? BIT(0) : 0);
+}
+
+static int t2s_dp_train(struct t2s_dp *dp)
+{
+	u8 caps[6], st[3], adj[2], laneset[2];
+	u8 volt[2] = {0, 0}, pre[2] = {0, 0};
+	u8 rate_code, dpcd_rate;
+	int lanes, enh, tps4, interval, ret, i, total;
+
+	ret = t2s_dp_dpcd_read(dp, 0x00000, caps, sizeof(caps));
+	if (ret)
+		return ret;
+	dev_info(dp->dev, "train: caps rate=0x%02x lanes_b2=0x%02x b3=0x%02x\n",
+		 caps[1], caps[2], caps[3]);
+	lanes = caps[2] & 0x1f;
+	if (lanes > 2)
+		lanes = 2;	/* pin D max 2 (vendor) */
+	enh = !!(caps[2] & 0x80);
+	tps4 = !!(caps[3] & 0x80);
+	ret = t2s_dp_dpcd_read(dp, 0x0000e, &caps[0], 1);
+	interval = ret ? 0 : (caps[0] & 0x7f);
+	dev_info(dp->dev, "train: lanes=%d enh=%d tps4=%d aux_interval=%d\n",
+		 lanes, enh, tps4, interval);
+	if (!lanes)
+		return -ENODEV;
+
+	/* rate code: 2=HBR2(0x14) 1=HBR(0x0a) 0=RBR(0x06) */
+	rate_code = 2;
+	if (caps[1] < 0x14)
+		rate_code = (caps[1] >= 0x0a) ? 1 : 0;
+	if (caps[1] == 0x06)
+		rate_code = 0;
+
+	for (;;) {
+		dpcd_rate = rate_code == 2 ? 0x14 : rate_code == 1 ? 0x0a : 0x06;
+		total = 0;
+
+		/* PHY + ctrl link config */
+		t2s_phy_rmw(dp, 0x2E4, 0x30, rate_code << 4);	/* CMN00B9 bw */
+		writel(lanes, dp->ctrl + 0x10);			/* lane count */
+		if (enh)
+			t2s_dp_rmw(dp, 0x5000, BIT(5), BIT(5));	/* SST1 enh mode */
+		laneset[0] = dpcd_rate;
+		laneset[1] = lanes | (enh ? 0x80 : 0);
+		ret = t2s_dp_dpcd_write(dp, 0x00100, laneset, 2);
+		if (ret)
+			return ret;
+		/* wait PLL lock (ctrl 0x2c bit4), max ~100ms */
+		for (i = 0; i < 1000 && !(readl(dp->ctrl + 0x2c) & (1 << 4)); i++)
+			usleep_range(100, 110);
+		t2s_dp_rmw(dp, 0x08, BIT(5), BIT(5));	/* TXCLK_SEL */
+		dev_info(dp->dev, "train: rate_code=%d dpcd=0x%02x pll_lock=%d\n",
+			 rate_code, dpcd_rate,
+			 !!(readl(dp->ctrl + 0x2c) & (1 << 4)));
+
+		/* TPS1 + clock recovery loop */
+		t2s_dp_set_pattern(dp, 1, 1);
+		laneset[0] = 0x21;
+		ret = t2s_dp_dpcd_write(dp, 0x00102, laneset, 1);
+		if (ret)
+			return ret;
+		memset(volt, 0, sizeof(volt));
+		memset(pre, 0, sizeof(pre));
+		for (;;) {
+			u8 mr[2];
+
+			t2s_dp_apply_levels(dp, volt, pre);
+			for (i = 0; i < 2; i++) {
+				mr[i] = 0;
+				if (volt[i] >= 3)
+					mr[i] |= BIT(2);
+				if (pre[i] >= 3)
+					mr[i] |= BIT(5);
+				laneset[i] = (pre[i] << 3) | volt[i] | mr[i];
+			}
+			ret = t2s_dp_dpcd_write(dp, 0x00103, laneset, 2);
+			if (ret)
+				return ret;
+			if (interval)
+				msleep(interval * 4);
+			else
+				usleep_range(400, 500);
+			ret = t2s_dp_dpcd_read(dp, 0x00202, st, 2);
+			if (ret)
+				return ret;
+			if ((st[0] & 0x11) == 0x11)	/* CR done both lanes */
+				break;
+			if (volt[0] >= 3 && volt[1] >= 3 && ++total >= 1)
+				break;	/* give up at this rate */
+			ret = t2s_dp_dpcd_read(dp, 0x00206, adj, 2);
+			if (ret)
+				return ret;
+			volt[0] = adj[0] & 3;
+			pre[0] = (adj[0] >> 2) & 3;
+			volt[1] = (adj[0] >> 4) & 3;
+			pre[1] = (adj[0] >> 6) & 3;
+			if (++total > 16)
+				break;
+		}
+		if ((st[0] & 0x11) != 0x11) {
+			dev_info(dp->dev, "train: CR fail rate_code=%d status=%02x %02x\n",
+				 rate_code, st[0], st[1]);
+			goto reduce_rate;
+		}
+		dev_info(dp->dev, "train: CR done, EQ phase\n");
+
+		/* EQ phase: TPS4 if supported else TPS2 */
+		t2s_dp_set_pattern(dp, tps4 ? 5 : 2, tps4 ? 0 : 1);
+		laneset[0] = tps4 ? 0x07 : 0x22;
+		ret = t2s_dp_dpcd_write(dp, 0x00102, laneset, 1);
+		if (ret)
+			return ret;
+		total = 0;
+		for (;;) {
+			u8 mr[2];
+			bool eq_done;
+
+			t2s_dp_apply_levels(dp, volt, pre);
+			for (i = 0; i < 2; i++) {
+				mr[i] = 0;
+				if (volt[i] >= 3)
+					mr[i] |= BIT(2);
+				if (pre[i] >= 3)
+					mr[i] |= BIT(5);
+				laneset[i] = (pre[i] << 3) | volt[i] | mr[i];
+			}
+			ret = t2s_dp_dpcd_write(dp, 0x00103, laneset, 2);
+			if (ret)
+				return ret;
+			if (interval)
+				msleep(interval * 4);
+			else
+				usleep_range(400, 500);
+			ret = t2s_dp_dpcd_read(dp, 0x00202, st, 3);
+			if (ret)
+				return ret;
+			eq_done = ((st[0] & 0x33) == 0x33) &&
+				  ((st[0] & 0x44) == 0x44) && (st[2] & 1);
+			dev_info(dp->dev, "train: EQ st=%02x %02x %02x\n",
+				 st[0], st[1], st[2]);
+			if (eq_done)
+				break;
+			if (++total > 5)
+				break;
+			ret = t2s_dp_dpcd_read(dp, 0x00206, adj, 2);
+			if (ret)
+				return ret;
+			volt[0] = adj[0] & 3;
+			pre[0] = (adj[0] >> 2) & 3;
+			volt[1] = (adj[0] >> 4) & 3;
+			pre[1] = (adj[0] >> 6) & 3;
+		}
+		if ((st[0] & 0x33) == 0x33 && (st[0] & 0x44) == 0x44 && (st[2] & 1)) {
+			t2s_dp_set_pattern(dp, 0, 0);
+			laneset[0] = 0x00;
+			t2s_dp_dpcd_write(dp, 0x00102, laneset, 1);
+			dev_info(dp->dev, "train: LINK TRAINED rate_code=%d lanes=%d\n",
+				 rate_code, lanes);
+			return 0;
+		}
+		dev_info(dp->dev, "train: EQ fail rate_code=%d\n", rate_code);
+
+reduce_rate:
+		if (!rate_code) {
+			laneset[0] = 0x00;
+			t2s_dp_dpcd_write(dp, 0x00102, laneset, 1);
+			return -EIO;
+		}
+		rate_code--;
+	}
+}
+
+static ssize_t t2s_dp_train_write(struct file *f, const char __user *ubuf,
+				  size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	int ret;
+
+	t2s_dp_mux_on(dp, -1);
+	ret = t2s_dp_train(dp);
+	dev_info(dp->dev, "train trigger ret %d\n", ret);
+	return ret ? ret : len;
+}
+
+static const struct file_operations t2s_dp_train_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_train_write,
+};
+
 static int t2s_dp_mux_on(struct t2s_dp *dp, int orient)
 {
 	int dir, sbu, pn;
@@ -529,6 +778,8 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_phytest_fops);
 		debugfs_create_file("edid", 0200, dp->dbg, dp,
 				    &t2s_dp_edid_fops);
+		debugfs_create_file("train", 0200, dp->dbg, dp,
+				    &t2s_dp_train_fops);
 	}
 
 	return 0;
