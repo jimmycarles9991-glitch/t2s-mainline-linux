@@ -286,12 +286,23 @@ static int t2s_dp_edid_read_block(struct t2s_dp *dp, int block, u8 *buf)
 				      NULL, true);
 		if (ret)
 			continue;
-		if (tmp[0] == 0x00 && tmp[1] == 0xff) {
+		if (block == 0 && tmp[0] == 0x00 && tmp[1] == 0xff) {
 			memcpy(buf, tmp, 128);
-		} else if (tmp[1] == 0x00 && tmp[2] == 0xff) {
+		} else if (block == 0 && tmp[1] == 0x00 && tmp[2] == 0xff) {
 			dev_info(dp->dev, "EDID shifted by 1 (first=0x%02x), compensating\n",
 				 tmp[0]);
 			memcpy(buf, tmp + 1, 128);
+		} else if (block > 0) {
+			/* Extension blocks have no 00 ff header; accept
+			 * as-is (caller validates checksum). The sink
+			 * prepends a junk byte here too, compensated
+			 * when the block would start with 0x02/0x70. */
+			if (tmp[0] == 0x02 || tmp[0] == 0x70)
+				memcpy(buf, tmp, 128);
+			else if (tmp[1] == 0x02 || tmp[1] == 0x70)
+				memcpy(buf, tmp + 1, 128);
+			else
+				memcpy(buf, tmp, 128);
 		} else {
 			dev_info(dp->dev, "EDID header invalid: %02x %02x %02x\n",
 				 tmp[0], tmp[1], tmp[2]);
@@ -299,7 +310,7 @@ static int t2s_dp_edid_read_block(struct t2s_dp *dp, int block, u8 *buf)
 		}
 		return 0;
 	}
-	return ret;
+	return ret ? ret : -EIO;
 }
 
 static int t2s_dp_mux_on(struct t2s_dp *dp, int orient);
