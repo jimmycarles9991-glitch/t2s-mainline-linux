@@ -518,6 +518,19 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 		dev_info(&m->i2c->dev, "ints UIC=%02x CC=%02x PD=%02x VDM=%02x\n",
 			 uic, cc, pd, vdm);
 	}
+	if (cc > 0) {
+		/* CC detach (CCStat field bits2:0 == 0): reset PD state
+		 * so the next attach re-runs contract + VDM sequence. */
+		int cc0 = t2s_muic_read(m, MUIC_CC_STATUS0);
+
+		if (!m->contract_done && !(cc0 & 0x07)) {
+			/* already detached, nothing to reset */
+		} else if (cc0 >= 0 && !(cc0 & 0x07)) {
+			dev_info(&m->i2c->dev, "CC detach, reset PD state\n");
+			m->contract_done = false;
+			m->vdm_started = false;
+		}
+	}
 	return handled;
 }
 
