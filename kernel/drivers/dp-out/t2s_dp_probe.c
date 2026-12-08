@@ -239,6 +239,24 @@ static int t2s_dp_mux_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(t2s_dp_mux);
 
+/* PHY window access test (CMN_REG0000/0008/000A). WARNING: if the
+ * PHY block is still gated this readl stalls the interconnect and
+ * hangs the phone (observed). Only cat after stage-E s2mpu wakeup. */
+static int t2s_dp_phytest_show(struct seq_file *m, void *v)
+{
+	struct t2s_dp *dp = m->private;
+
+	if (!dp->phy) {
+		seq_puts(m, "no phy mapping\n");
+		return 0;
+	}
+	seq_printf(m, "CMN_REG0000(+0x00)=0x%08x\n", readl(dp->phy + 0x00));
+	seq_printf(m, "CMN_REG0008(+0x20)=0x%08x\n", readl(dp->phy + 0x20));
+	seq_printf(m, "CMN_REG000A(+0x28)=0x%08x\n", readl(dp->phy + 0x28));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(t2s_dp_phytest);
+
 static int t2s_dp_probe(struct platform_device *pdev)
 {
 	struct t2s_dp *dp;
@@ -312,6 +330,8 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_mux_fops);
 		debugfs_create_file("aux_read", 0200, dp->dbg, dp,
 				    &t2s_dp_aux_read_fops);
+		debugfs_create_file("phytest", 0444, dp->dbg, dp,
+				    &t2s_dp_phytest_fops);
 	}
 
 	return 0;
