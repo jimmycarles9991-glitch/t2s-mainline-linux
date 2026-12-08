@@ -618,6 +618,8 @@ static void t2s_dp_set_pattern(struct t2s_dp *dp, u32 pcs_val, u32 bypass)
 
 static void t2s_dp_ctrl_pma_ready(struct t2s_dp *dp)
 {
+	if (!dp->combo_ctrl)
+		return;
 	void __iomem *regs_base = dp->combo_ctrl;
 	u32 reg;
 
@@ -654,6 +656,8 @@ static void t2s_dp_ctrl_pma_ready(struct t2s_dp *dp)
 
 static void t2s_dp_ctrl_pma_rst_release(struct t2s_dp *dp)
 {
+	if (!dp->combo_ctrl)
+		return;
 	void __iomem *regs_base = dp->combo_ctrl;
 	u32 reg;
 
@@ -1301,11 +1305,52 @@ static ssize_t t2s_dp_combo_step_write(struct file *f, const char __user *ubuf,
 		return -EFAULT;
 	kbuf[len] = 0;
 	step = simple_strtol(kbuf, NULL, 0);
+	if (!dp->combo_ctrl) {
+		dev_info(dp->dev, "combo step %ld: no combo_ctrl mapping\n",
+			 step);
+		return -ENODEV;
+	}
 	dev_info(dp->dev, "combo step %ld START\n", step);
 	switch (step) {
 	case 1:
 		t2s_dp_ctrl_pma_ready(dp);
 		break;
+	case 11: {	/* CLKRST RMW only */
+		u32 reg = readl(dp->combo_ctrl + EXYNOS_USBCON_CLKRST);
+
+		dev_info(dp->dev, "step11 CLKRST before=0x%x\n", reg);
+		reg |= CLKRST_LINK_PCLK_SEL;
+		writel(reg, dp->combo_ctrl + EXYNOS_USBCON_CLKRST);
+		break;
+	}
+	case 12: {	/* COMBO_PMA_CTRL read only */
+		u32 reg = readl(dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+
+		dev_info(dp->dev, "step12 PMA_CTRL=0x%x\n", reg);
+		break;
+	}
+	case 13: {	/* COMBO_PMA_CTRL assert write (no release) */
+		u32 reg = readl(dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+
+		reg |= PMA_REF_FREQ_SEL_SET(1);
+		reg |= PMA_LOW_PWR;
+		reg |= PMA_APB_SW_RST;
+		reg &= ~PMA_ROPLL_REF_CLK_SEL_MASK;
+		reg &= ~PMA_LCPLL_REF_CLK_SEL_MASK;
+		reg |= PMA_TRSV_SW_RST | PMA_CMN_SW_RST | PMA_INIT_SW_RST;
+		writel(reg, dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+		break;
+	}
+	case 14: {	/* release LOW_PWR + APB rst */
+		u32 reg = readl(dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+
+		reg &= ~PMA_LOW_PWR;
+		writel(reg, dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+		reg = readl(dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+		reg &= ~PMA_APB_SW_RST;
+		writel(reg, dp->combo_ctrl + EXYNOS_USBCON_COMBO_PMA_CTRL);
+		break;
+	}
 	case 2:
 		t2s_dp_aux_force_off(dp);
 		break;
@@ -1468,10 +1513,15 @@ static int t2s_dp_probe(struct platform_device *pdev)
 	if (!res)
 		res = platform_get_resource(pdev, IORESOURCE_MEM, 2);
 	if (res) {
-		dp->combo_ctrl = devm_ioremap_resource(&pdev->dev, res);
+		/* devm_ioremap (not _resource): t2s_usbphy already owns
+		 * this window; resource-exclusive mapping fails -EBUSY. */
+		dp->combo_ctrl = devm_ioremap(&pdev->dev, res->start,
+					      resource_size(res));
 		if (IS_ERR(dp->combo_ctrl))
 			dp->combo_ctrl = NULL;
 	}
+	dev_info(dp->dev, "combo_ctrl mapping: %p (res=%p)\n",
+		 dp->combo_ctrl, res);
 
 	dp->pmu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
 						 "samsung,pmu-syscon");
