@@ -166,6 +166,9 @@ static void t2s_dp_phy_setting(struct t2s_dp *dp)
 	t2s_phy_rmw(dp, 0x144, 0x40, 0x40);	/* CMN0051: ROPLL_EN */
 	t2s_phy_rmw(dp, 0x2E0, 0x0F, mux);	/* CMN00B8: lane mux sel */
 	t2s_phy_rmw(dp, 0x2E4, 0x0F, mux);	/* CMN00B9: lane enables */
+	/* PCS lane map for pin D (vendor set_lane_map_config):
+	 * sw_sel=1 -> (3,2,0,1)=0x1023; sw_sel=0 -> (0,1,3,2)=0x2310. */
+	t2s_dp_rmw(dp, 0x3004, 0x3333, dir ? 0x2310 : 0x1023);
 	/* SST video function enables (vendor function_enable) */
 	t2s_dp_rmw(dp, 0x1c, BIT(0), BIT(0));
 	t2s_dp_rmw(dp, 0x20, BIT(0), BIT(0));
