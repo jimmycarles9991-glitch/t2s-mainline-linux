@@ -641,12 +641,17 @@ static void t2s_dp_ctrl_pma_ready(struct t2s_dp *dp)
 	reg |= PMA_CMN_SW_RST;
 	reg |= PMA_INIT_SW_RST;
 	writel(reg, regs_base + EXYNOS_USBCON_COMBO_PMA_CTRL);
+	dev_info(dp->dev, "pma_ready: assert written\n");
 
-	udelay(1);
+	/* Vendor uses udelay(1); on our clock tree the APB reset needs
+	 * longer to release or the following readl stalls. */
+	msleep(2);
 
 	reg = readl(regs_base + EXYNOS_USBCON_COMBO_PMA_CTRL);
+	dev_info(dp->dev, "pma_ready: readback 0x%x\n", reg);
 	reg &= ~PMA_LOW_PWR;
 	writel(reg, regs_base + EXYNOS_USBCON_COMBO_PMA_CTRL);
+	dev_info(dp->dev, "pma_ready: low_pwr cleared\n");
 
 	/* APB enable */
 	reg = readl(regs_base + EXYNOS_USBCON_COMBO_PMA_CTRL);
@@ -1310,6 +1315,9 @@ static ssize_t t2s_dp_combo_step_write(struct file *f, const char __user *ubuf,
 			 step);
 		return -ENODEV;
 	}
+	/* PHY window reads hang until isolation is released. */
+	if (dp->pmu)
+		regmap_update_bits(dp->pmu, 0x730, BIT(0), BIT(0));
 	dev_info(dp->dev, "combo step %ld START\n", step);
 	switch (step) {
 	case 1:
