@@ -1323,16 +1323,15 @@ reduce_rate:
 }
 
 /* ---- M3: DP video configuration (vendor cal_2100 sequences) ---- */
-static void t2s_dp_video_config_1080p60(struct t2s_dp *dp)
+static u32 t2s_dp_ls_clk(struct t2s_dp *dp)
 {
-	/* CEA 1920x1080@60: hfp88 hs44 hb148, vfp4 vs5 vb36, pclk 148.5MHz */
-	u32 ls_clk, stream_clk = 148500;	/* kHz units (vendor /1000) */
-	u64 tu_off, tu_on;
-	u32 int_off, frac_off, int_on, frac_on, thr;
 	u32 bw_code = (readl(dp->phy + 0x2e4) >> 4) & 3;
 
-	ls_clk = bw_code == 2 ? 540000 : bw_code == 1 ? 270000 : 162000;
+	return bw_code == 2 ? 540000 : bw_code == 1 ? 270000 : 162000;
+}
 
+static void t2s_dp_vidcfg_p0(struct t2s_dp *dp)
+{
 	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB, +sync pol */
 	t2s_dp_rmw(dp, 0x5400, (1 << 7) | (0x07 << 4) | (0x03 << 2) | 0x3,
 		   (1 << 4) | 0x3);
@@ -1344,15 +1343,27 @@ static void t2s_dp_video_config_1080p60(struct t2s_dp *dp)
 	writel(4, dp->ctrl + 0x5428);		/* V front porch */
 	writel(36, dp->ctrl + 0x542c);		/* V back porch */
 	writel(1080, dp->ctrl + 0x5430);	/* V active */
+}
 
-	/* video clock: MVID = stream>>2, NVID = ls */
+static void t2s_dp_vidcfg_p1(struct t2s_dp *dp)
+{
+	u32 ls_clk = t2s_dp_ls_clk(dp);
+	u32 stream_clk = 148500;	/* 1080p60, kHz (vendor /1000) */
+
 	writel(stream_clk >> 2, dp->ctrl + 0x5044);
 	writel(ls_clk, dp->ctrl + 0x5048);
 	t2s_dp_rmw(dp, 0x5000, BIT(11), BIT(11));	/* MVID_MODE */
 	writel(stream_clk, dp->ctrl + 0x504c);
 	writel(ls_clk, dp->ctrl + 0x5050);
+}
 
-	/* active symbol (TU), bpp=24, lanes=2 */
+static void t2s_dp_vidcfg_p2(struct t2s_dp *dp)
+{
+	u32 ls_clk = t2s_dp_ls_clk(dp);
+	u32 stream_clk = 148500;
+	u64 tu_off, tu_on;
+	u32 int_off, frac_off, int_on, frac_on, thr;
+
 	tu_off = ((u64)stream_clk * 24 * 32 * 10000000000ULL) /
 		 (2ULL * ls_clk * 8);
 	tu_on = tu_off * 1000 / 976;
@@ -1371,11 +1382,22 @@ static void t2s_dp_video_config_1080p60(struct t2s_dp *dp)
 	writel(frac_on, dp->ctrl + 0x5094);
 	thr = int_on <= 2 ? 7 : int_on <= 5 ? 8 : 9;
 	t2s_dp_rmw(dp, 0x5098, 0x0f, thr);
+}
 
+static void t2s_dp_vidcfg_p3(struct t2s_dp *dp)
+{
 	/* master timing gen on, VIDEO_MODE clear (vendor order) */
 	t2s_dp_rmw(dp, 0x5408, BIT(0), BIT(0));
 	t2s_dp_rmw(dp, 0x5000, BIT(6), 0);
-	dev_info(dp->dev, "vidconfig 1080p60 done (ls=%d kHz)\n", ls_clk);
+}
+
+static void t2s_dp_video_config_1080p60(struct t2s_dp *dp)
+{
+	t2s_dp_vidcfg_p0(dp);
+	t2s_dp_vidcfg_p1(dp);
+	t2s_dp_vidcfg_p2(dp);
+	t2s_dp_vidcfg_p3(dp);
+	dev_info(dp->dev, "vidconfig 1080p60 done\n");
 }
 
 static void t2s_dp_route_decon2_dp(struct t2s_dp *dp)
@@ -1423,6 +1445,18 @@ static ssize_t t2s_dp_route_write(struct file *f, const char __user *ubuf,
 		break;
 	case 3:
 		t2s_dp_video_config_1080p60(dp);
+		break;
+	case 31:
+		t2s_dp_vidcfg_p0(dp);
+		break;
+	case 32:
+		t2s_dp_vidcfg_p1(dp);
+		break;
+	case 33:
+		t2s_dp_vidcfg_p2(dp);
+		break;
+	case 34:
+		t2s_dp_vidcfg_p3(dp);
 		break;
 	default:
 		return -EINVAL;
