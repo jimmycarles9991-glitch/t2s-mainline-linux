@@ -1130,10 +1130,9 @@ static int t2s_dp_train(struct t2s_dp *dp)
 	if (caps[1] == 0x06)
 		rate_code = 0;
 
-	/* combo PHY bring-up (LCPLL/ROPLL programming) */
-	t2s_dp_combo_enable(dp);
+	/* combo PHY bring-up is manual via combo_step (bisecting hang) */
 	ret = t2s_dp_check_pll_lock(dp);
-	dev_info(dp->dev, "combo enable done, LCPLL lock ret %d\n", ret);
+	dev_info(dp->dev, "pre-train LCPLL lock ret %d\n", ret);
 
 	for (;;) {
 		dpcd_rate = rate_code == 2 ? 0x14 : rate_code == 1 ? 0x0a : 0x06;
@@ -1285,6 +1284,59 @@ static ssize_t t2s_dp_train_write(struct file *f, const char __user *ubuf,
 	dev_info(dp->dev, "train trigger ret %d\n", ret);
 	return ret ? ret : len;
 }
+
+/* Per-step combo PHY triggers for hang bisection:
+ * echo N > combo_step  (1=ready 2=aux_off 3=default_sfr 4=lane_mux
+ *                       5=rst_release 6=check_pll + lock reg dump) */
+static ssize_t t2s_dp_combo_step_write(struct file *f, const char __user *ubuf,
+				       size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	char kbuf[16];
+	long step;
+
+	if (len == 0 || len >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, ubuf, len))
+		return -EFAULT;
+	kbuf[len] = 0;
+	step = simple_strtol(kbuf, NULL, 0);
+	dev_info(dp->dev, "combo step %ld START\n", step);
+	switch (step) {
+	case 1:
+		t2s_dp_ctrl_pma_ready(dp);
+		break;
+	case 2:
+		t2s_dp_aux_force_off(dp);
+		break;
+	case 3:
+		t2s_dp_pma_default_sfr_update(dp);
+		break;
+	case 4:
+		t2s_dp_pma_lane_mux_sel(dp);
+		break;
+	case 5:
+		t2s_dp_ctrl_pma_rst_release(dp);
+		break;
+	case 6: {
+		int ret = t2s_dp_check_pll_lock(dp);
+
+		dev_info(dp->dev, "combo step6 pll_lock ret %d\n", ret);
+		break;
+	}
+	default:
+		dev_info(dp->dev, "combo step %ld unknown\n", step);
+		return -EINVAL;
+	}
+	dev_info(dp->dev, "combo step %ld DONE\n", step);
+	return len;
+}
+
+static const struct file_operations t2s_dp_combo_step_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_combo_step_write,
+};
 
 static const struct file_operations t2s_dp_train_fops = {
 	.owner = THIS_MODULE,
@@ -1480,6 +1532,8 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_edid_fops);
 		debugfs_create_file("train", 0200, dp->dbg, dp,
 				    &t2s_dp_train_fops);
+		debugfs_create_file("combo_step", 0200, dp->dbg, dp,
+				    &t2s_dp_combo_step_fops);
 	}
 
 	return 0;
