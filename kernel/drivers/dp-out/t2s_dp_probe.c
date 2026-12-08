@@ -27,6 +27,8 @@
 #include <linux/gpio/consumer.h>
 #include <linux/io.h>
 #include <linux/mm.h>
+#include <linux/gfp.h>
+#include <linux/page-isolation.h>
 #include <linux/mutex.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -2050,8 +2052,12 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
 	if (!dp->test_fb) {
-		dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO |
-					  __GFP_RETRY_MAYFAIL | __GFP_COMP, 11);
+		dp->test_pg = alloc_contig_pages(2048, GFP_KERNEL,
+						 MIGRATE_MOVABLE, NULL);
+		if (!dp->test_pg)
+			dp->test_pg = alloc_pages(GFP_KERNEL | __GFP_ZERO |
+						  __GFP_RETRY_MAYFAIL |
+						  __GFP_COMP, 11);
 		if (dp->test_pg) {
 			dp->fb_full = true;
 		} else {
