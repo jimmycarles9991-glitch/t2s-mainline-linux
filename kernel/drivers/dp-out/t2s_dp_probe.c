@@ -1133,10 +1133,8 @@ static void t2s_dp_combo_enable(struct t2s_dp *dp)
 	t2s_dp_ctrl_pma_rst_release(dp);
 	ret = t2s_dp_check_pll_lock(dp);
 	dev_info(dp->dev, "v4 combo: LCPLL lock ret %d\n", ret);
-	ret = t2s_dp_check_cdr_lock(dp);
-	dev_info(dp->dev, "v4 combo: CDR lock ret %d\n", ret);
-	mdelay(10);
-	t2s_dp_pma_check_offset(dp);
+	/* check_cdr_lock/check_offset skipped: their polling reads on
+	 * RX monitor regs stall the bus in our boot state (hangs). */
 }
 
 static int t2s_dp_train(struct t2s_dp *dp)
@@ -1391,6 +1389,53 @@ static void t2s_dp_route_decon2_dp(struct t2s_dp *dp)
 	}
 	dev_info(dp->dev, "route DECON2->DPIF2->DP done\n");
 }
+
+/* Routing bisection triggers: route1=DATA_PATH_CON, route2=DPIF_SEL,
+ * route3=video config only (each prints DONE on success). */
+static ssize_t t2s_dp_route_write(struct file *f, const char __user *ubuf,
+				  size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	char kbuf[16];
+	long step;
+
+	if (len == 0 || len >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, ubuf, len))
+		return -EFAULT;
+	kbuf[len] = 0;
+	step = simple_strtol(kbuf, NULL, 0);
+	dev_info(dp->dev, "route step %ld START\n", step);
+	switch (step) {
+	case 1:
+		if (!dp->decon2)
+			return -ENODEV;
+		writel(0x8, dp->decon2 + 0x200);
+		break;
+	case 2:
+		if (!dp->decon_sub)
+			return -ENODEV;
+		{
+			u32 v = readl(dp->decon_sub + 0xc000);
+
+			writel((v & ~0x7) | 2, dp->decon_sub + 0xc000);
+		}
+		break;
+	case 3:
+		t2s_dp_video_config_1080p60(dp);
+		break;
+	default:
+		return -EINVAL;
+	}
+	dev_info(dp->dev, "route step %ld DONE\n", step);
+	return len;
+}
+
+static const struct file_operations t2s_dp_route_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_route_write,
+};
 
 /* Full bring-up: combo PHY -> train -> route -> video config. */
 static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
@@ -1748,6 +1793,8 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_combo_step_fops);
 		debugfs_create_file("vidtest", 0200, dp->dbg, dp,
 				    &t2s_dp_vidtest_fops);
+		debugfs_create_file("route", 0200, dp->dbg, dp,
+				    &t2s_dp_route_fops);
 	}
 
 	return 0;
