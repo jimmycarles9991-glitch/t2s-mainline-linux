@@ -20,19 +20,20 @@
  * until the vendor PD/S2MPU-open flow (SMC restore like PCIE_GEN2/G3D)
  * is implemented - do not re-enable status="okay" without it.
  */
-mfd/syscon.h>/clk.h>
-mfd/syscon.h>/debugfs.h>
-mfd/syscon.h>/dma-mapping.h>
-mfd/syscon.h>/delay.h>
-mfd/syscon.h>/gpio/consumer.h>
-mfd/syscon.h>/io.h>
-mfd/syscon.h>/mutex.h>
-mfd/syscon.h>/mfd/syscon.h>
-mfd/syscon.h>/module.h>
-mfd/syscon.h>/of.h>
-mfd/syscon.h>/regmap.h>
-mfd/syscon.h>/platform_device.h>
-mfd/syscon.h>/seq_file.h>
+#include <linux/clk.h>
+#include <linux/debugfs.h>
+#include <linux/dma-mapping.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/io.h>
+#include <linux/mm.h>
+#include <linux/mutex.h>
+#include <linux/mfd/syscon.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/regmap.h>
+#include <linux/platform_device.h>
+#include <linux/seq_file.h>
 
 struct t2s_dp {
 	struct device *dev;
