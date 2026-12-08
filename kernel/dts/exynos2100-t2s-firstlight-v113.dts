@@ -601,6 +601,30 @@ reserved-memory {
 	 * [LIVE] reg and IRQ 27 from the vendor sysmmu@18D50000 node. The vendor secure IRQ 28 and the
 	 * sysmmu,* properties are not used by mainline. The driver insists on one clock, so clk_osc is a
 	 * stand-in (the bootloader left the AUD domain running). */
+	/* DPUF0 SysMMUs (DPP2/DECON2 DMA translation), mainline
+	 * exynos-iommu like sysmmu_aud. IRQs from stock DT (D0 301,
+	 * D1 304); clk_osc stand-in clock (QCH gates forced in s2mpu
+	 * initcall - see exynos-s2mpu.c). */
+	sysmmu_d0_dpuf0: iommu@19d00000 {
+		status = "okay";
+		compatible = "samsung,exynos-sysmmu";
+		reg = <0x0 0x19d00000 0x0 0x9000>;
+		interrupts = <GIC_SPI 301 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk_osc>;
+		clock-names = "sysmmu";
+		#iommu-cells = <0>;
+	};
+
+	sysmmu_d1_dpuf0: iommu@19d10000 {
+		status = "okay";
+		compatible = "samsung,exynos-sysmmu";
+		reg = <0x0 0x19d10000 0x0 0x9000>;
+		interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk_osc>;
+		clock-names = "sysmmu";
+		#iommu-cells = <0>;
+	};
+
 	sysmmu_aud: iommu@18d50000 {
 		status = "okay";
 		compatible = "samsung,exynos-sysmmu";
@@ -3076,8 +3100,11 @@ sound {
 			<0x0 0x19f50000 0x0 0x10000>,
 			<0x0 0x19cd2000 0x0 0x1000>,
 			<0x0 0x19e00000 0x0 0x3100>,
-			<0x0 0x1ae00000 0x0 0x3100>;
-		reg-names = "ctrl", "phy", "combo-ctrl", "decon2", "decon-sub", "dpp2", "winregs", "wincon2", "dpp2-reg2", "cmu-dpub", "cmu-dpuf1";
+			<0x0 0x1ae00000 0x0 0x3100>,
+			<0x0 0x19c00000 0x0 0x3100>,
+			<0x0 0x19d00000 0x0 0x10000>,
+			<0x0 0x19d10000 0x0 0x10000>;
+		reg-names = "ctrl", "phy", "combo-ctrl", "decon2", "decon-sub", "dpp2", "winregs", "wincon2", "dpp2-reg2", "cmu-dpub", "cmu-dpuf1", "cmu-dpuf0", "sysmmu-d0", "sysmmu-d1";
 		clocks = <&clk_dp>;
 		clock-names = "aclk";
 		/* v124 M2: DP mux switches (stock dp,aux_sw_oe/sbu_sw_sel/usb_con_sel) */
@@ -3085,6 +3112,8 @@ sound {
 		sbu-sw-sel-gpios = <&gpp12 0 GPIO_ACTIVE_HIGH>;
 		usb-dir-gpios = <&gpm17 0 GPIO_ACTIVE_HIGH>;
 		samsung,pmu-syscon = <&pmu_system_controller>;
+		iommus = <&sysmmu_d0_dpuf0 &sysmmu_d1_dpuf0>;
+		memory-region = <&fb_scanout>;	/* DPP2 DMA pool in DPU-granted RAM */
 		/* v124 stage E: ENABLED for ctrl-only probe reads. The v122
 		 * hang was DPUB being powered down; the s2mpu initcall now
 		 * wakes HSI0/DPUB (stage D flow) and ctrl SYSTEM regs read

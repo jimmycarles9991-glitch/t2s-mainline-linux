@@ -50,6 +50,8 @@ struct t2s_dp {
 	void __iomem *dpp2_reg2;
 	void __iomem *cmu_dpub;
 	void __iomem *cmu_dpuf1;
+	void __iomem *cmu_dpuf0;
+	void __iomem *sysmmu_d0, *sysmmu_d1;
 	bool fb_full;
 	void *test_fb;
 	dma_addr_t test_fb_phys;
@@ -1481,7 +1483,7 @@ static const struct { u16 off; u32 val; } t2s_android_decon2[] = {
 	{ 0x448, 0x10000000 },
 	{ 0x44c, 0x10000000 },
 	{ 0x450, 0x00130010 },
-	{ 0x470, 0x00030000 },
+	{ 0x470, 0x00130000 },
 	{ 0x4b0, 0x10100000 },
 	{ 0x4b4, 0x00000013 },
 	{ 0x4d0, 0x101f1010 },
@@ -1506,8 +1508,8 @@ static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 	{ 0x008, 0xff400102 },
 	{ 0x010, 0x04400780 },
 	{ 0x018, 0x04380780 },
-	{ 0x070, 0x00082209 },
-	{ 0x100, 0x019ec799 },
+	{ 0x070, 0x00143bb1 },
+	{ 0x100, 0x0407e411 },
 	{ 0x110, 0x00003333 },
 	{ 0x130, 0x44444444 },
 	{ 0x134, 0x44444444 },
@@ -1518,8 +1520,8 @@ static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 	{ 0x408, 0xff400102 },
 	{ 0x410, 0x04400780 },
 	{ 0x418, 0x04380780 },
-	{ 0x470, 0x00082209 },
-	{ 0x500, 0x019ec799 },
+	{ 0x470, 0x00143bb1 },
+	{ 0x500, 0x0407e411 },
 	{ 0x510, 0x00003333 },
 	{ 0x530, 0x44444444 },
 	{ 0x534, 0x44444444 },
@@ -2040,18 +2042,162 @@ static void t2s_dp_vidcfg_p3(struct t2s_dp *dp)
 }
 
 
-/* DECON2 bring-up: copy LK's DECON0/DPP1 register state (captured
- * live), patch sizes/path, point DPP2 DMA at a test framebuffer. */
+/* DECON2 registers (vendor cal_2100/regs-decon.h offsets). */
+#define D2_GLOBAL_CON		0x20
+#define D2_EN_F			BIT(0)
+#define D2_EN			BIT(1)
+#define D2_RUN			BIT(4)
+#define D2_OPMODE_MASK		BIT(8)	/* 0=video, 1=command */
+#define D2_SRESET		BIT(28)
+#define D2_TRIG_CON		0x30
+#define D2_SHD_REQ		0x50
+#define D2_SHD_GLOBAL		BIT(31)
+#define D2_SHD_ALL_WIN		0xffff
+#define D2_INT_PEND		0x70
+
+static void t2s_dp_decon2_rmw(struct t2s_dp *dp, unsigned int off,
+			      u32 mask, u32 val)
+{
+	void __iomem *r = dp->decon2 + off;
+	u32 v = readl(r);
+
+	writel((v & ~mask) | (val & mask), r);
+}
+
+
+/* SysMMU v7/v8 regs (mainline exynos-iommu.c): CTRL 0x0 (ENABLE=0x5),
+ * VM_CTRL 0x8000 bit0, PTBASE 0x800c, VERSION 0x34, FAULT_AR_VA 0x70. */
+static void t2s_dp_sysmmu_bypass_one(struct t2s_dp *dp, void __iomem *mmu,
+				     const char *name)
+{
+	if (!mmu)
+		return;
+	dev_info(dp->dev, "sysmmu %s VER=0x%x\n", name, readl(mmu + 0x34));
+	dev_info(dp->dev, "sysmmu %s CTRL=0x%x\n", name, readl(mmu + 0x0));
+	dev_info(dp->dev, "sysmmu %s VM(8000)=0x%x\n", name,
+		 readl(mmu + 0x8000));
+	dev_info(dp->dev, "sysmmu %s PTBASE(800c)=0x%x\n", name,
+		 readl(mmu + 0x800c));
+	dev_info(dp->dev, "sysmmu %s FADDR(70)=0x%x STATUS(8)=0x%x\n",
+		 name, readl(mmu + 0x70), readl(mmu + 0x8));
+	writel(0x0, mmu + 0x0);			/* CTRL_DISABLE */
+	writel(readl(mmu + 0x8000) & ~1, mmu + 0x8000); /* VM disable */
+	dev_info(dp->dev, "sysmmu %s after CTRL=0x%x VM(8000)=0x%x\n",
+		 name, readl(mmu + 0x0), readl(mmu + 0x8000));
+}
+
+static void t2s_dp_sysmmu_bypass(struct t2s_dp *dp)
+{
+	t2s_dp_sysmmu_bypass_one(dp, dp->sysmmu_d0, "d0");
+	t2s_dp_sysmmu_bypass_one(dp, dp->sysmmu_d1, "d1");
+}
+
+/* Poll until DECON2 RUN_STATUS (GLOBAL_CON bit4) matches, bounded. */
+static int t2s_dp_decon2_wait_run(struct t2s_dp *dp, bool on, int ms)
+{
+	int i;
+
+	for (i = 0; i < ms * 10; i++) {
+		if (!!(readl(dp->decon2 + D2_GLOBAL_CON) & D2_RUN) == on)
+			return 0;
+		usleep_range(100, 110);
+	}
+	return -ETIMEDOUT;
+}
+
+/* Poll until SHD_REG_UP_REQ reads 0 (vendor wait_update_done). */
+static int t2s_dp_decon2_wait_shd0(struct t2s_dp *dp, int ms)
+{
+	int i;
+
+	for (i = 0; i < ms * 10; i++) {
+		if (!readl(dp->decon2 + D2_SHD_REQ))
+			return 0;
+		usleep_range(100, 110);
+	}
+	return -ETIMEDOUT;
+}
+
+static void t2s_dp_qch_enable(void __iomem *cmu, const u16 *offs, int n,
+			      struct device *dev, const char *name)
+{
+	int i;
+
+	if (!cmu)
+		return;
+	for (i = 0; i < n; i++) {
+		u32 v = readl(cmu + offs[i]);
+
+		/* ENABLE(bit0)|CLOCK_REQ(bit1): vendor HWACG gate on. */
+		writel((v & ~0x3) | 0x3, cmu + offs[i]);
+		dev_info(dev, "qch %s+0x%04x: 0x%x -> 0x%x\n", name, offs[i],
+			 v, readl(cmu + offs[i]));
+	}
+}
+
+/* DECON2 test pattern: quadrants (BGRA8888 u32s) so geometry/channel
+ * problems are visible in a monitor photo. */
+static void t2s_dp_fill_pattern(struct t2s_dp *dp)
+{
+	u32 *fb = dp->test_fb;
+	u32 w = dp->fb_full ? 1920 : 1280;
+	u32 h = dp->fb_full ? 1080 : 720;
+	u32 x, y;
+
+	/* Horizontal bands keyed by row (108 rows/band, 10 bands):
+	 * identifies which fb rows are visible where on the monitor. */
+	{
+		static const u32 bands[] = {
+			0xffffffff, 0xffff0000, 0xff00ff00, 0xff0000ff,
+			0xffff00ff, 0xff00ffff, 0xffffff00, 0xffff8000,
+			0xff8000ff, 0xff008080,
+		};
+		u32 band_h = h / 10;
+
+		for (y = 0; y < h; y++) {
+			u32 v = bands[y / band_h > 9 ? 9 : y / band_h];
+
+			/* left white bar as x reference */
+			for (x = 0; x < w; x++)
+				fb[y * w + x] = (x < 16) ? 0xffffffff : v;
+		}
+	}
+}
+
+/* DECON2 bring-up, vendor order (__decon_update_regs + decon_reg_init):
+ * stop -> wait shadow done -> DPP config -> window control ->
+ * all-win shadow req -> decon_reg_start (LH on, direct on, global
+ * shadow; video mode: no trigger). Android-verbatim register templates
+ * supply the values vendor computes from DT/panel params. */
 static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 {
 	unsigned int i;
 	u32 size_val = (1080 << 16) | 1920;
+	u32 g, shd;
+	int ret;
+	/* QCH_CON offsets, vendor cmucal-sfr.c:
+	 * CMU_DPUF0 @0x19c00000: DPP 0x3044, DMA 0x3040, C2SERV 0x30a0,
+	 * CMU_DPUF0 qch 0x3038. DPP2 scaler regs ignore writes until
+	 * DPUF0_QCH_DPP is enabled (measured live 2026-12-08). */
+	static const u16 qch_dpuf0[] = { 0x3038, 0x3040, 0x3044, 0x30a0,
+				  0x306c, 0x3070, 0x3074, 0x3078 }; /* + SYSMMU D0/D1 S1/S2 */
 	static const u16 qch_dpub[] = { 0x3014, 0x3018, 0x301c, 0x3020, 0x3024 };
 	static const u16 qch_dpuf1[] = { 0x302c, 0x3030, 0x3034, 0x3038 };
 
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
 	if (!dp->test_fb) {
+		/* Coherent DMA memory: raw alloc_contig_pages pages are
+		 * WB-cached; DPP2 DMA reads stale DRAM (fb pattern writes
+		 * never reach the monitor - measured 2026-12-08). */
+		dp->test_fb = dma_alloc_coherent(dp->dev, 2048 * PAGE_SIZE,
+						 &dp->test_fb_phys,
+						 GFP_KERNEL);
+		if (dp->test_fb) {
+			dp->fb_full = true;
+			t2s_dp_fill_pattern(dp);
+			goto fb_ready;
+		}
 		dp->test_pg = alloc_contig_pages(2048, GFP_KERNEL,
 						 MIGRATE_MOVABLE, NULL);
 		if (!dp->test_pg)
@@ -2070,26 +2216,100 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 			return -ENOMEM;
 		dp->test_fb = page_address(dp->test_pg);
 		dp->test_fb_phys = page_to_phys(dp->test_pg);
-		memset32(dp->test_fb, 0x00ff00ff,
-			 dp->fb_full ? 1920 * 1080 : 1280 * 720);
+		t2s_dp_fill_pattern(dp);
 	}
+fb_ready:
 	dev_info(dp->dev, "decon2 setup fb phys=%pad full=%d\n",
 		 &dp->test_fb_phys, dp->fb_full);
-	/* Enable QCH clock-request channels (DPP/DECON clocks are
-	 * HWACG-gated; ENABLE=0 ignores requests -> DPP never runs). */
-	if (dp->cmu_dpuf1)
-		for (i = 0; i < ARRAY_SIZE(qch_dpuf1); i++)
-			writel(readl(dp->cmu_dpuf1 + qch_dpuf1[i]) | 1,
-			       dp->cmu_dpuf1 + qch_dpuf1[i]);
-	if (dp->cmu_dpub)
-		for (i = 0; i < ARRAY_SIZE(qch_dpub); i++)
-			writel(readl(dp->cmu_dpub + qch_dpub[i]) | 1,
-			       dp->cmu_dpub + qch_dpub[i]);
-	/* Android-verbatim DECON2 main regs. */
-	for (i = 0; i < ARRAY_SIZE(t2s_android_decon2); i++)
+	dev_info(dp->dev, "decon2 entry GLOBAL=0x%x SHD=0x%x FRAME=%u\n",
+		 readl(dp->decon2 + D2_GLOBAL_CON),
+		 readl(dp->decon2 + D2_SHD_REQ),
+		 readl(dp->decon2 + 0x04));
+
+	/* No QCH flips here: #224 framed without any effective DPUF0
+	 * QCH enables, and flipping ENABLE bits correlates with WiFi
+	 * firmware death ~8s after vidtest (#225+). SysMMU QCHs are
+	 * forced at boot in exynos-s2mpu initcall instead. */
+
+	/* Stop (vendor stop_perframe, then stop_inst as fallback). */
+	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON, D2_EN_F, 0);
+	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_GLOBAL, D2_SHD_GLOBAL);
+	ret = t2s_dp_decon2_wait_run(dp, false, 30);
+	dev_info(dp->dev, "decon2 perframe-off wait_run_off ret %d\n", ret);
+	if (ret) {
+		t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON, D2_EN_F | D2_EN, 0);
+		t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_GLOBAL, D2_SHD_GLOBAL);
+		ret = t2s_dp_decon2_wait_run(dp, false, 30);
+		dev_info(dp->dev, "decon2 inst-off wait_run_off ret %d\n", ret);
+	}
+	/* Shadow must be idle before reprogramming (vendor waits, then
+	 * masks; on timeout __decon_update_regs aborts). */
+	ret = t2s_dp_decon2_wait_shd0(dp, 50);
+	dev_info(dp->dev, "decon2 wait_shd0 ret %d (SHD=0x%x)\n", ret,
+		 readl(dp->decon2 + D2_SHD_REQ));
+	/* Deterministic reset (vendor decon_reg_reset + dpp resets):
+	 * template writes only set Android's nonzero regs; LK-leftover
+	 * nonzero values in regs Android held at zero must be cleared
+	 * by reset first, then templates restore config. */
+	dev_info(dp->dev, "decon2 sreset (shd_wait ret %d)\n", ret);
+	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON, D2_SRESET, D2_SRESET);
+	for (i = 0; i < 200; i++) {
+		if (!(readl(dp->decon2 + D2_GLOBAL_CON) & D2_SRESET))
+			break;
+		usleep_range(10, 11);
+	}
+	dev_info(dp->dev, "decon2 post-sreset GLOBAL=0x%x SHD=0x%x\n",
+		 readl(dp->decon2 + D2_GLOBAL_CON),
+		 readl(dp->decon2 + D2_SHD_REQ));
+	/* DPP2 IDMA sw reset (RDMA_ENABLE bit8) + DPP com swrst. */
+	writel(readl(dp->dpp2 + 0x00) | BIT(8), dp->dpp2 + 0x00);
+	for (i = 0; i < 200; i++) {
+		if (!(readl(dp->dpp2 + 0x00) & BIT(8)))
+			break;
+		usleep_range(10, 11);
+	}
+	dev_info(dp->dev, "dpp2 post-idma-reset EN=0x%x\n",
+		 readl(dp->dpp2 + 0x00));
+	if (dp->dpp2_reg2) {
+		writel(readl(dp->dpp2_reg2 + 0x04) | 1, dp->dpp2_reg2 + 0x04);
+		for (i = 0; i < 200; i++) {
+			if (!(readl(dp->dpp2_reg2 + 0x04) & 1))
+				break;
+			usleep_range(10, 11);
+		}
+		dev_info(dp->dev, "dpp2 post-dpp-reset SWRST=0x%x\n",
+			 readl(dp->dpp2_reg2 + 0x04));
+	}
+
+	/* NOTE: DPUF0 SysMMU regs SEA-panic under our boot (window
+	 * closed, SET_S2MPU=0x702) - do not touch them. DMA visibility
+	 * is achieved via dma_alloc_coherent test fb below instead. */
+
+	/* Init core (vendor decon_reg_init): Android-verbatim DECON2
+	 * main regs, skipping GLOBAL_CON (handled masked below/above).
+	 * Includes EWR_CON=1 (0x300), SRAM_EN=0x111 (0x210), DATA_PATH
+	 * (0x200), blender (0x220), OF_SIZE (0x290), OF_TH (0x29c). */
+	for (i = 0; i < ARRAY_SIZE(t2s_android_decon2); i++) {
+		if (t2s_android_decon2[i].off == D2_GLOBAL_CON ||
+		    t2s_android_decon2[i].off == D2_SHD_REQ ||
+		    t2s_android_decon2[i].off == 0x004) /* FRAME_COUNT ro */
+			continue;
 		writel(t2s_android_decon2[i].val,
 		       dp->decon2 + t2s_android_decon2[i].off);
-	/* Android-verbatim DPP2 ch0 regs; baseaddrs substituted. */
+	}
+	/* Video mode (bit8=0), 8bpc (bit20=0), DECON held off. */
+	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON,
+			  D2_OPMODE_MASK | BIT(20) | D2_EN_F | D2_EN, 0);
+	/* Trigger: HW_TRIG_EN off (vendor never touches TRIG_CON in
+	 * video mode; Android state keeps masks/sel bits). */
+	t2s_dp_decon2_rmw(dp, D2_TRIG_CON, BIT(0), 0);
+	/* Clear int pend (frame done/start + extra). */
+	t2s_dp_decon2_rmw(dp, D2_INT_PEND, BIT(13) | BIT(12) | BIT(4),
+			  BIT(13) | BIT(12) | BIT(4));
+	writel(readl(dp->decon2 + 0x74) | BIT(24) | 0x30, dp->decon2 + 0x74);
+
+	/* DPP config (vendor dpp_reg_configure_params for IDMA/DPP):
+	 * Android-verbatim DPP2 ch0 regs; baseaddrs substituted. */
 	for (i = 0; i < ARRAY_SIZE(t2s_android_dpp2_ch0); i++)
 		writel(t2s_android_dpp2_ch0[i].val,
 		       dp->dpp2 + t2s_android_dpp2_ch0[i].off);
@@ -2101,27 +2321,39 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x44);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x440);
 	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x444);
-	/* DPP2 scaler/coef window: copy DPP1 (panel) template. */
+	/* DPP2 COM window: Android DeX live state has only 10 nonzero
+	 * regs (scaler bypassed - DPP2 attr 0x50005 has no SCALE bit).
+	 * Write exactly those (archived dump 2026-12-08). */
 	if (dp->dpp2_reg2) {
-		for (i = 0; i < ARRAY_SIZE(t2s_dpp1_reg2_template); i++) {
-			u32 v = t2s_dpp1_reg2_template[i].val;
+		static const struct { u16 off; u32 val; } com_regs[] = {
+			{ 0x010, 0x00000001 },	/* DPP_COM_IRQ_CON */
+			{ 0x020, 0x00000001 },	/* LC_CON */
+			{ 0x024, 0x00000034 },	/* LC_STATUS (ro) */
+			{ 0x030, 0x00000001 },	/* OP_STATUS (ro) */
+			{ 0x034, 0x00000001 },	/* TZPC */
+			{ 0x038, 0x00000080 },	/* IOCON */
+			{ 0x03c, 0 /*size_val*/ },
+			{ 0x138, 0x00000080 },
+			{ 0x13c, 0 /*size_val*/ },
+		};
+		unsigned int j;
 
-			if (v == 0x09600438)
+		for (j = 0; j < ARRAY_SIZE(com_regs); j++) {
+			u32 v = com_regs[j].val;
+
+			if (v == 0)
 				v = size_val;
-			writel(v, dp->dpp2_reg2 +
-			       t2s_dpp1_reg2_template[i].off);
+			writel(v, dp->dpp2_reg2 + com_regs[j].off);
 		}
+		dev_info(dp->dev, "dpp2 com readback IMG(0x3c)=0x%x\n",
+			 readl(dp->dpp2_reg2 + 0x3c));
 	}
-	/* Window slot0 verbatim from Android (active DP window). */
+	/* Window control: slot0 verbatim from Android (active DP
+	 * window, full-frame endpos). Other slots left as-is. */
 	if (dp->winregs) {
 		for (i = 0; i < ARRAY_SIZE(t2s_android_win_slot0); i++)
 			writel(t2s_android_win_slot0[i].val,
 			       dp->winregs + t2s_android_win_slot0[i].off);
-		/* Disable slot1/slot4 enables (channel conflicts). */
-		writel(readl(dp->winregs + 0x1000) & ~1,
-		       dp->winregs + 0x1000);
-		writel(readl(dp->winregs + 0x4000) & ~1,
-		       dp->winregs + 0x4000);
 	}
 	/* Wincon: struct0 on (0x21), struct1 off (0x70) - live-verified. */
 	if (dp->wincon2) {
@@ -2133,13 +2365,33 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	/* Clear DPP IRQs, re-enable IRQ bit0. */
 	writel(0x07fb0000, dp->dpp2 + 0x04);
 	writel(readl(dp->dpp2 + 0x04) | 1, dp->dpp2 + 0x04);
-	/* Direct off/on cycle + shadow update (live-verified sequence). */
-	writel(readl(dp->decon2 + 0x20) & ~3, dp->decon2 + 0x20);
-	udelay(50);
-	writel(0xffffffff, dp->decon2 + 0x50);
-	writel(readl(dp->decon2 + 0x20) | 3, dp->decon2 + 0x20);
-	writel(BIT(31) | 0x1f, dp->decon2 + 0x50);
-	dev_info(dp->dev, "decon2 setup done\n");
+
+	/* Shadow latch, then start (vendor __decon_update_regs tail +
+	 * decon_reg_start in video mode: no trigger). */
+	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_ALL_WIN, D2_SHD_ALL_WIN);
+	{
+		int cnt;
+
+		t2s_dp_rmw(dp, 0x1c, BIT(4), BIT(4)); /* LH_PWR_ON */
+		for (cnt = 20000; cnt && !(readl(dp->ctrl + 0x1c) & BIT(5));
+		     cnt--)
+			udelay(1);
+		dev_info(dp->dev, "decon2 start: LH_PWR_ON status=%d\n",
+			 !!(readl(dp->ctrl + 0x1c) & BIT(5)));
+	}
+	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON, D2_EN_F | D2_EN, D2_EN_F | D2_EN);
+	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_GLOBAL, D2_SHD_GLOBAL);
+	ret = t2s_dp_decon2_wait_run(dp, true, 5);
+	g = readl(dp->decon2 + D2_GLOBAL_CON);
+	shd = readl(dp->decon2 + D2_SHD_REQ);
+	dev_info(dp->dev, "decon2 start: wait_run_on ret %d GLOBAL=0x%x SHD=0x%x\n",
+		 ret, g, shd);
+	msleep(50);
+	dev_info(dp->dev, "decon2 setup done FRAME=%u TE=0x%x GLOBAL=0x%x SHD=0x%x DPP_EN=0x%x DPP_IRQ=0x%x\n",
+		 readl(dp->decon2 + 0x04), readl(dp->decon2 + 0x38),
+		 readl(dp->decon2 + D2_GLOBAL_CON),
+		 readl(dp->decon2 + D2_SHD_REQ),
+		 readl(dp->dpp2 + 0x00), readl(dp->dpp2 + 0x04));
 	return 0;
 }
 
@@ -2224,6 +2476,87 @@ static const struct file_operations t2s_dp_route_fops = {
 	.write = t2s_dp_route_write,
 };
 
+
+/* One-shot DP video-path state dump (debugfs "vidstate" + vidtest tail).
+ * All reads are ctrl-window SYSTEM/SST1 and DECON2/DPP2 regs already
+ * proven safe; purpose: distinguish FIFO underflow (SST1 int 0x5024),
+ * dead MVID generator (0x5054), STRM_VALID (0x5400 bit10), DPP DMA
+ * config errors (0x740) and DECON2 outfifo starvation (0x2b0). */
+static void t2s_dp_vidstate_dump(struct t2s_dp *dp)
+{
+	dev_info(dp->dev,
+		 "vidstate MAIN(5000)=0x%x INTMON(5020)=0x%x INT0(5024)=0x%x INT1(5028)=0x%x\n",
+		 readl(dp->ctrl + 0x5000), readl(dp->ctrl + 0x5020),
+		 readl(dp->ctrl + 0x5024), readl(dp->ctrl + 0x5028));
+	dev_info(dp->dev,
+		 "vidstate MVID_MAS(5044)=0x%x NVID_MAS(5048)=0x%x MVID_SFR(504c)=0x%x NVID_SFR(5050)=0x%x MVID_MON(5054)=0x%x\n",
+		 readl(dp->ctrl + 0x5044), readl(dp->ctrl + 0x5048),
+		 readl(dp->ctrl + 0x504c), readl(dp->ctrl + 0x5050),
+		 readl(dp->ctrl + 0x5054));
+	dev_info(dp->dev,
+		 "vidstate TUINT(5080)=0x%x TUFRAC(5084)=0x%x VCTRL(5400)=0x%x VEN(5404)=0x%x VMTG(5408)=0x%x FIFOTH(5410)=0x%x\n",
+		 readl(dp->ctrl + 0x5080), readl(dp->ctrl + 0x5084),
+		 readl(dp->ctrl + 0x5400), readl(dp->ctrl + 0x5404),
+		 readl(dp->ctrl + 0x5408), readl(dp->ctrl + 0x5410));
+	dev_info(dp->dev,
+		 "vidstate HTOT(5414)=%u VTOT(5418)=%u HFP(541c)=%u HBP(5420)=%u HACT(5424)=%u VFP(5428)=%u VBP(542c)=%u VACT(5430)=%u STRMEN(2010)=0x%x SST1EN(1c)=0x%x\n",
+		 readl(dp->ctrl + 0x5414), readl(dp->ctrl + 0x5418),
+		 readl(dp->ctrl + 0x541c), readl(dp->ctrl + 0x5420),
+		 readl(dp->ctrl + 0x5424), readl(dp->ctrl + 0x5428),
+		 readl(dp->ctrl + 0x542c), readl(dp->ctrl + 0x5430),
+		 readl(dp->ctrl + 0x2010), readl(dp->ctrl + 0x1c));
+	if (dp->decon2)
+		dev_info(dp->dev,
+			 "vidstate DECON2 FRAME=%u GLOBAL=0x%x TE=0x%x SHD=0x%x PEND(70)=0x%x OFLEV(2b0)=0x%x DBGCNT0(570)=0x%x DBGCNT1(574)=0x%x\n",
+			 readl(dp->decon2 + 0x04), readl(dp->decon2 + 0x20),
+			 readl(dp->decon2 + 0x38), readl(dp->decon2 + 0x50),
+			 readl(dp->decon2 + 0x70), readl(dp->decon2 + 0x2b0),
+			 readl(dp->decon2 + 0x570), readl(dp->decon2 + 0x574));
+	if (dp->dpp2)
+		dev_info(dp->dev,
+			 "vidstate DPP2 EN=0x%x IRQ=0x%x CFGERR(740)=0x%x SRC(10)=0x%x SHDSRC(410)=0x%x SHDBASE(440)=0x%x\n",
+			 readl(dp->dpp2 + 0x00), readl(dp->dpp2 + 0x04),
+			 readl(dp->dpp2 + 0x740), readl(dp->dpp2 + 0x10),
+			 readl(dp->dpp2 + 0x410), readl(dp->dpp2 + 0x440));
+}
+
+static int t2s_dp_vidstate_show(struct seq_file *m, void *v)
+{
+	struct t2s_dp *dp = m->private;
+
+	/* Reuse dev_info dump via dmesg is not possible here; print
+	 * the same fields to seq_file. */
+	seq_printf(m, "MAIN(5000)=0x%x INTMON(5020)=0x%x INT0(5024)=0x%x INT1(5028)=0x%x\n",
+		   readl(dp->ctrl + 0x5000), readl(dp->ctrl + 0x5020),
+		   readl(dp->ctrl + 0x5024), readl(dp->ctrl + 0x5028));
+	seq_printf(m, "MVID_MAS(5044)=0x%x NVID_MAS(5048)=0x%x MVID_SFR(504c)=0x%x NVID_SFR(5050)=0x%x MVID_MON(5054)=0x%x\n",
+		   readl(dp->ctrl + 0x5044), readl(dp->ctrl + 0x5048),
+		   readl(dp->ctrl + 0x504c), readl(dp->ctrl + 0x5050),
+		   readl(dp->ctrl + 0x5054));
+	seq_printf(m, "VCTRL(5400)=0x%x VEN(5404)=0x%x VMTG(5408)=0x%x FIFOTH(5410)=0x%x\n",
+		   readl(dp->ctrl + 0x5400), readl(dp->ctrl + 0x5404),
+		   readl(dp->ctrl + 0x5408), readl(dp->ctrl + 0x5410));
+	seq_printf(m, "HTOT=%u VTOT=%u HFP=%u HBP=%u HACT=%u VFP=%u VBP=%u VACT=%u STRMEN(2010)=0x%x SST1EN(1c)=0x%x\n",
+		   readl(dp->ctrl + 0x5414), readl(dp->ctrl + 0x5418),
+		   readl(dp->ctrl + 0x541c), readl(dp->ctrl + 0x5420),
+		   readl(dp->ctrl + 0x5424), readl(dp->ctrl + 0x5428),
+		   readl(dp->ctrl + 0x542c), readl(dp->ctrl + 0x5430),
+		   readl(dp->ctrl + 0x2010), readl(dp->ctrl + 0x1c));
+	if (dp->decon2)
+		seq_printf(m, "DECON2 FRAME=%u GLOBAL=0x%x TE=0x%x SHD=0x%x PEND70=0x%x OFLEV2b0=0x%x CNT570=0x%x CNT574=0x%x\n",
+			   readl(dp->decon2 + 0x04), readl(dp->decon2 + 0x20),
+			   readl(dp->decon2 + 0x38), readl(dp->decon2 + 0x50),
+			   readl(dp->decon2 + 0x70), readl(dp->decon2 + 0x2b0),
+			   readl(dp->decon2 + 0x570), readl(dp->decon2 + 0x574));
+	if (dp->dpp2)
+		seq_printf(m, "DPP2 EN=0x%x IRQ=0x%x CFGERR740=0x%x SRC10=0x%x SHDSRC410=0x%x SHDBASE440=0x%x\n",
+			   readl(dp->dpp2 + 0x00), readl(dp->dpp2 + 0x04),
+			   readl(dp->dpp2 + 0x740), readl(dp->dpp2 + 0x10),
+			   readl(dp->dpp2 + 0x410), readl(dp->dpp2 + 0x440));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(t2s_dp_vidstate);
+
 /* Full bring-up: combo PHY -> train -> route -> video config. */
 static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
 				    size_t len, loff_t *pos)
@@ -2256,8 +2589,30 @@ static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
 	}
 	ret = t2s_dp_decon2_setup(dp);
 	dev_info(dp->dev, "vidtest: DONE (decon2 setup ret %d)\n", ret);
+	msleep(120);
+	t2s_dp_vidstate_dump(dp);
 	return len;
 }
+
+
+/* Standalone DECON2 setup trigger (stepwise hang bisection). */
+static ssize_t t2s_dp_decon2_write(struct file *f, const char __user *ubuf,
+				   size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	int ret;
+
+	t2s_dp_release_isolation(dp);
+	ret = t2s_dp_decon2_setup(dp);
+	dev_info(dp->dev, "decon2 trigger ret %d\n", ret);
+	return ret ? ret : len;
+}
+
+static const struct file_operations t2s_dp_decon2_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_decon2_write,
+};
 
 static const struct file_operations t2s_dp_vidtest_fops = {
 	.owner = THIS_MODULE,
@@ -2564,6 +2919,24 @@ static int t2s_dp_probe(struct platform_device *pdev)
 		if (IS_ERR(dp->cmu_dpuf1))
 			dp->cmu_dpuf1 = NULL;
 	}
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cmu-dpuf0");
+	if (res) {
+		dp->cmu_dpuf0 = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->cmu_dpuf0))
+			dp->cmu_dpuf0 = NULL;
+	}
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "sysmmu-d0");
+	if (res) {
+		dp->sysmmu_d0 = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->sysmmu_d0))
+			dp->sysmmu_d0 = NULL;
+	}
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "sysmmu-d1");
+	if (res) {
+		dp->sysmmu_d1 = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->sysmmu_d1))
+			dp->sysmmu_d1 = NULL;
+	}
 	dev_info(dp->dev, "decon2=%p decon_sub=%p dpp2=%p winregs=%p wincon2=%p\n",
 		 dp->decon2, dp->decon_sub, dp->dpp2, dp->winregs,
 		 dp->wincon2);
@@ -2631,6 +3004,10 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_combo_step_fops);
 		debugfs_create_file("vidtest", 0200, dp->dbg, dp,
 				    &t2s_dp_vidtest_fops);
+		debugfs_create_file("vidstate", 0444, dp->dbg, dp,
+				    &t2s_dp_vidstate_fops);
+		debugfs_create_file("decon2", 0200, dp->dbg, dp,
+				    &t2s_dp_decon2_fops);
 		debugfs_create_file("route", 0200, dp->dbg, dp,
 				    &t2s_dp_route_fops);
 	}
