@@ -16,6 +16,7 @@
  * Register map: vendor include/linux/usb/typec/maxim/max77705.h.
  */
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -134,6 +135,9 @@ static void t2s_muic_poll(struct work_struct *work)
 
 		dev_info(&m->i2c->dev, "poll: PD_INT=%02x VDM_INT=%02x CC_INT=%02x\n",
 			 pd_int, vdm_int, cc_int);
+		/* Give FW a moment to post the response mailbox on PDMsgI. */
+		if (pd_int & 0x80)
+			msleep(20);
 		ret = t2s_muic_bulk_read_opcode(m, buf);
 		if (ret >= 0) {
 			const char *opname = "?";
@@ -184,6 +188,60 @@ static int t2s_muic_regs_show(struct seq_file *s, void *v)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(t2s_muic_regs);
+
+/* Live opcode experiment: write hex bytes "op d0 d1 ..." to
+ * /sys/kernel/debug/t2s-muic/opcode - sends opcode+data to the MUIC
+ * mailbox, then logs the response block from dmesg. */
+static ssize_t t2s_muic_opcode_write_file(struct file *f, const char __user *ubuf,
+					  size_t len, loff_t *pos)
+{
+	struct t2s_muic *m = f->private_data;
+	char buf[128];
+	u8 data[32] = { 0 };
+	u8 op = 0;
+	int n = 0, ret;
+	char *p, *end;
+	long v;
+
+	if (len == 0 || len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = 0;
+	p = buf;
+	while (n < 33 && *p) {
+		v = simple_strtol(p, &end, 16);
+		if (end == p)
+			break;
+		if (n == 0)
+			op = (u8)v;
+		else
+			data[n - 1] = (u8)v;
+		n++;
+		p = end;
+	}
+	if (n < 1)
+		return -EINVAL;
+	ret = t2s_muic_opcode_write(m, op, data, n - 1);
+	dev_info(&m->i2c->dev, "opcode experiment op=0x%02x len=%d ret=%d\n",
+		 op, n - 1, ret);
+	if (!ret) {
+		u8 rbuf[MUIC_OPCODE_BLOCK];
+
+		msleep(100);
+		ret = t2s_muic_bulk_read_opcode(m, rbuf);
+		if (ret >= 0)
+			dev_info(&m->i2c->dev, "opcode resp op=0x%02x data=%32ph\n",
+				 rbuf[0], rbuf + 1);
+	}
+	return ret ? ret : len;
+}
+
+static const struct file_operations t2s_muic_opcode_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_muic_opcode_write_file,
+};
 
 static int t2s_muic_probe(struct i2c_client *i2c)
 {
@@ -243,8 +301,10 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	}
 
 	dbg = debugfs_create_dir("t2s-muic", NULL);
-	if (!IS_ERR(dbg))
+	if (!IS_ERR(dbg)) {
 		debugfs_create_file("regs", 0444, dbg, m, &t2s_muic_regs_fops);
+		debugfs_create_file("opcode", 0200, dbg, m, &t2s_muic_opcode_fops);
+	}
 
 	schedule_delayed_work(&m->poll_work, msecs_to_jiffies(500));
 	return 0;
