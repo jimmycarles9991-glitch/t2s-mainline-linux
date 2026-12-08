@@ -210,6 +210,10 @@ static ssize_t t2s_muic_opcode_write_file(struct file *f, const char __user *ubu
 	buf[len] = 0;
 	p = buf;
 	while (n < 33 && *p) {
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p)
+			break;
 		v = simple_strtol(p, &end, 16);
 		if (end == p)
 			break;
@@ -289,11 +293,20 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 					    &detect_short, 1);
 		dev_info(&i2c->dev, "ENABLE_DETECTING_SHORT ret %d\n", ret);
 
-		/* Phase 2c: advertise SourceCaps (1x FPDO 5V/1.5A, vendor
-		 * set_src_pdo_data format: num, then PDO LE bytes). */
+		/* Phase 2e: advertise SinkCaps (vendor max77705_set_snkcap:
+		 * DT blob verbatim - count byte + 4 PDO LE words). Without
+		 * this the FW reports "not in SNK ready state" (0xFF) to
+		 * SRCCAP_REQUEST selects. Then SourceCaps as before. */
 		{
+			static const u8 snkcap[] = {
+				0x04, 0x2c, 0x91, 0x01, 0x36, 0xc8, 0xd0, 0x02,
+				0x00, 0xc8, 0x90, 0x41, 0x8b, 0x37, 0x21, 0xdc, 0xc0,
+			};
 			u8 srccap[] = { 0x01, 0x96, 0x90, 0x01, 0x36 };
 
+			ret = t2s_muic_opcode_write(m, 0x2e /*SET_SNKCAP*/,
+						    snkcap, sizeof(snkcap));
+			dev_info(&i2c->dev, "SET_SNKCAP ret %d\n", ret);
 			ret = t2s_muic_opcode_write(m, 0x33 /*SET_SRCCAP*/,
 						    srccap, sizeof(srccap));
 			dev_info(&i2c->dev, "SET_SRCCAP ret %d\n", ret);
