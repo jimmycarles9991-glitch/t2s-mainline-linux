@@ -213,6 +213,11 @@ static void t2s_muic_pd_work(struct work_struct *work)
 	num = resp[1] >> 5;
 	dev_info(&m->i2c->dev, "SRCCAPS num=%d pdos=%*ph\n", num,
 		 num * 4 > 28 ? 28 : num * 4, resp + 2);
+	/* resp[2..5] = PDO1 LE; 0xFF.. / all-zero = no caps cached. */
+	if (num > 7 || (resp[2] == 0xff && resp[3] == 0xff)) {
+		dev_info(&m->i2c->dev, "SRCCAPS empty (ff), skip select\n");
+		return;
+	}
 	if (num > 0) {
 		u8 sel = 0x01;
 
@@ -261,10 +266,6 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 			dev_info(&m->i2c->dev, "opcode post op=0x%02x (%s) data=%32ph\n",
 				 buf[0], t2s_muic_op_name(buf[0]), buf + 1);
 			wake_up(&m->op_wq);
-			if (buf[0] == MUIC_OP_GET_SRCCAP && !m->contract_done) {
-				m->src_cap_pending = true;
-				schedule_work(&m->pd_work);
-			}
 		}
 	}
 	if (cc > 0 || vdm > 0 || uic > 0) {
@@ -413,17 +414,27 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	}
 	dev_info(&i2c->dev, "irq mode: %s\n", m->use_irq ? "threaded" : "poll-only");
 
-	/* Vendor init opcodes: CCCTRL1, altmode, short-detect, caps. */
+	/* Vendor init opcodes in pd_init/init_opcode order:
+	 * disable_auto_vbus (FACTORY_TEST 0x54=0), FW_AUTOIBUS AT_OFF
+	 * (0x57=1), CCCTRL1_W, altmode, short-detect, caps. */
 	{
 		u8 ccctrl1 = 0x1f;
 		u8 mode = 0x08;
 		u8 detect_short = 0x07;
+		u8 zero = 0x00;
+		u8 autoibus_off = 0x01;
 		static const u8 snkcap[] = {
 			0x04, 0x2c, 0x91, 0x01, 0x36, 0xc8, 0xd0, 0x02,
 			0x00, 0xc8, 0x90, 0x41, 0x8b, 0x37, 0x21, 0xdc, 0xc0,
 		};
 		u8 srccap[] = { 0x01, 0x96, 0x90, 0x01, 0x36 };
 
+		ret = t2s_muic_opcode_write(m, 0x54 /*FACTORY_TEST auto_vbus off*/,
+					    &zero, 1);
+		dev_info(&i2c->dev, "DISABLE_AUTO_VBUS ret %d\n", ret);
+		ret = t2s_muic_opcode_write(m, 0x57 /*FW_AUTOIBUS AT_OFF*/,
+					    &autoibus_off, 1);
+		dev_info(&i2c->dev, "FW_AUTOIBUS_AT_OFF ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OP_CCCTRL1_W, &ccctrl1, 1);
 		dev_info(&i2c->dev, "CCCTRL1_W ret %d\n", ret);
 		ret = t2s_muic_opcode_write(m, MUIC_OP_SET_ALTERNATEMODE, &mode, 1);
