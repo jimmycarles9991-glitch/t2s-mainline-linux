@@ -247,15 +247,23 @@ static int t2s_dp_aux_read(struct t2s_dp *dp, u32 addr, u32 len, u8 *buf)
 			       false);
 }
 
-/* EDID block 0 via I2C-over-AUX (vendor displayport_reg_edid_read):
- * addr-only probe, offset write, 16-byte read chunks, addr-only stop. */
-static int t2s_dp_edid_read(struct t2s_dp *dp, u8 *buf)
+/* EDID block via I2C-over-AUX (vendor displayport_reg_edid_read):
+ * addr-only probe, offset write, 16-byte read chunks, addr-only stop.
+ * Blocks >= 2 need segment pointer (reg 0x30) = 1 first. */
+static int t2s_dp_edid_read_block(struct t2s_dp *dp, int block, u8 *buf)
 {
 	u8 tmp[144];
-	u8 offset = 0;
+	u8 offset = (block & 1) * 128;
+	u8 segment = 1;
 	int ret = -EIO, i, attempt;
 
 	for (attempt = 0; attempt < 3; attempt++) {
+		if (block > 1) {
+			ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_WRITE, 0x30, 1,
+					      &segment, NULL, false);
+			if (ret)
+				continue;
+		}
 		ret = t2s_dp_aux_xfer(dp, DP_AUX_I2C_WRITE, 0x50, 0, NULL,
 				      NULL, true);
 		if (ret)
@@ -301,19 +309,25 @@ static ssize_t t2s_dp_edid_write(struct file *f, const char __user *ubuf,
 {
 	struct t2s_dp *dp = f->private_data;
 	u8 edid[128];
+	char kbuf[16];
 	unsigned int sum = 0;
-	int ret, i;
+	int ret, i, block = 0;
+
+	if (len && copy_from_user(kbuf, ubuf, min(len, sizeof(kbuf) - 1)))
+		return -EFAULT;
+	kbuf[min(len, sizeof(kbuf) - 1)] = 0;
+	block = (int)simple_strtol(kbuf, NULL, 0);
 
 	t2s_dp_mux_on(dp, -1);
-	ret = t2s_dp_edid_read(dp, edid);
+	ret = t2s_dp_edid_read_block(dp, block, edid);
 	if (ret) {
-		dev_info(dp->dev, "EDID read ret %d\n", ret);
+		dev_info(dp->dev, "EDID block%d read ret %d\n", block, ret);
 		return ret;
 	}
 	for (i = 0; i < 128; i++)
 		sum += edid[i];
-	dev_info(dp->dev, "EDID block0 ok csum256=%u mfr=%02x%02x prod=%02x%02x serial=%08x ver=%d.%d ext=%d\n",
-		 sum & 0xff, edid[8], edid[9], edid[10], edid[11],
+	dev_info(dp->dev, "EDID block%d ok csum256=%u mfr=%02x%02x prod=%02x%02x serial=%08x ver=%d.%d ext=%d\n",
+		 block, sum & 0xff, edid[8], edid[9], edid[10], edid[11],
 		 edid[12] | (edid[13] << 8) | (edid[14] << 16) | (edid[15] << 24),
 		 edid[18], edid[19], edid[126]);
 	print_hex_dump(KERN_INFO, "t2s-dp EDID: ", DUMP_PREFIX_OFFSET, 16, 1,
