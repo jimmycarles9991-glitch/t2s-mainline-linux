@@ -38,6 +38,8 @@ struct t2s_dp {
 	void __iomem *ctrl;
 	void __iomem *phy;
 	void __iomem *combo_ctrl;
+	void __iomem *decon2;
+	void __iomem *decon_sub;
 	struct clk *aclk;
 	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
 	struct regmap *pmu;
@@ -1322,6 +1324,101 @@ reduce_rate:
 	}
 }
 
+/* ---- M3: DP video configuration (vendor cal_2100 sequences) ---- */
+static void t2s_dp_video_config_1080p60(struct t2s_dp *dp)
+{
+	/* CEA 1920x1080@60: hfp88 hs44 hb148, vfp4 vs5 vb36, pclk 148.5MHz */
+	u32 ls_clk, stream_clk = 148500;	/* kHz units (vendor /1000) */
+	u64 tu_off, tu_on;
+	u32 int_off, frac_off, int_on, frac_on, thr;
+	u32 bw_code = (readl(dp->phy + 0x2e4) >> 4) & 3;
+
+	ls_clk = bw_code == 2 ? 540000 : bw_code == 1 ? 270000 : 162000;
+
+	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB, +sync pol */
+	t2s_dp_rmw(dp, 0x5400, (1 << 7) | (0x07 << 4) | (0x03 << 2) | 0x3,
+		   (1 << 4) | 0x3);
+	writel(2200, dp->ctrl + 0x5414);	/* H total */
+	writel(1125, dp->ctrl + 0x5418);	/* V total */
+	writel(88, dp->ctrl + 0x541c);		/* H front porch */
+	writel(148, dp->ctrl + 0x5420);		/* H back porch */
+	writel(1920, dp->ctrl + 0x5424);	/* H active */
+	writel(4, dp->ctrl + 0x5428);		/* V front porch */
+	writel(36, dp->ctrl + 0x542c);		/* V back porch */
+	writel(1080, dp->ctrl + 0x5430);	/* V active */
+
+	/* video clock: MVID = stream>>2, NVID = ls */
+	writel(stream_clk >> 2, dp->ctrl + 0x5044);
+	writel(ls_clk, dp->ctrl + 0x5048);
+	t2s_dp_rmw(dp, 0x5000, BIT(11), BIT(11));	/* MVID_MODE */
+	writel(stream_clk, dp->ctrl + 0x504c);
+	writel(ls_clk, dp->ctrl + 0x5050);
+
+	/* active symbol (TU), bpp=24, lanes=2 */
+	tu_off = ((u64)stream_clk * 24 * 32 * 10000000000ULL) /
+		 (2ULL * ls_clk * 8);
+	tu_on = tu_off * 1000 / 976;
+	int_off = tu_off / 10000000000ULL;
+	frac_off = (tu_off - (u64)int_off * 10000000000ULL) / 10;
+	int_on = tu_on / 10000000000ULL;
+	frac_on = (tu_on - (u64)int_on * 10000000000ULL) / 10;
+	t2s_dp_rmw(dp, 0x5104, BIT(0), BIT(0));	/* ACTIVE_SYMBOL_MODE_CTRL */
+	t2s_dp_rmw(dp, 0x508c, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, 0x509c, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, 0x5080, 0x3f, int_off);
+	writel(frac_off, dp->ctrl + 0x5084);
+	thr = int_off <= 2 ? 7 : int_off <= 5 ? 8 : 9;
+	t2s_dp_rmw(dp, 0x5088, 0x3fffffff, thr);
+	t2s_dp_rmw(dp, 0x5090, 0x3f, int_on);
+	writel(frac_on, dp->ctrl + 0x5094);
+	thr = int_on <= 2 ? 7 : int_on <= 5 ? 8 : 9;
+	t2s_dp_rmw(dp, 0x5098, 0x0f, thr);
+
+	/* master timing gen on, VIDEO_MODE clear (vendor order) */
+	t2s_dp_rmw(dp, 0x5408, BIT(0), BIT(0));
+	t2s_dp_rmw(dp, 0x5000, BIT(6), 0);
+	dev_info(dp->dev, "vidconfig 1080p60 done (ls=%d kHz)\n", ls_clk);
+}
+
+static void t2s_dp_route_decon2_dp(struct t2s_dp *dp)
+{
+	if (dp->decon2)
+		writel(0x8, dp->decon2 + 0x200);	/* DATA_PATH_CON=NOCOMP_DPIF */
+	if (dp->decon_sub) {
+		u32 v = readl(dp->decon_sub + 0xc000);	/* DPIF_SEL(2) */
+
+		writel((v & ~0x7) | 2, dp->decon_sub + 0xc000);	/* SEL_DP(2) */
+	}
+	dev_info(dp->dev, "route DECON2->DPIF2->DP done\n");
+}
+
+/* Full bring-up: combo PHY -> train -> route -> video config. */
+static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
+				    size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	int ret;
+
+	t2s_dp_mux_on(dp, -1);
+	t2s_dp_combo_enable(dp);
+	ret = t2s_dp_check_pll_lock(dp);
+	dev_info(dp->dev, "vidtest: LCPLL lock ret %d\n", ret);
+	ret = t2s_dp_train(dp);
+	dev_info(dp->dev, "vidtest: train ret %d\n", ret);
+	if (ret)
+		return ret;
+	t2s_dp_route_decon2_dp(dp);
+	t2s_dp_video_config_1080p60(dp);
+	dev_info(dp->dev, "vidtest: DONE (no DECON2 window yet)\n");
+	return len;
+}
+
+static const struct file_operations t2s_dp_vidtest_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = t2s_dp_vidtest_write,
+};
+
 static ssize_t t2s_dp_train_write(struct file *f, const char __user *ubuf,
 				  size_t len, loff_t *pos)
 {
@@ -1573,6 +1670,21 @@ static int t2s_dp_probe(struct platform_device *pdev)
 	dev_info(dp->dev, "combo_ctrl mapping: %p (res=%p)\n",
 		 dp->combo_ctrl, res);
 
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "decon2");
+	if (res) {
+		dp->decon2 = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->decon2))
+			dp->decon2 = NULL;
+	}
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "decon-sub");
+	if (res) {
+		dp->decon_sub = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dp->decon_sub))
+			dp->decon_sub = NULL;
+	}
+	dev_info(dp->dev, "decon2=%p decon_sub=%p\n", dp->decon2,
+		 dp->decon_sub);
+
 	dp->pmu = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
 						 "samsung,pmu-syscon");
 	if (IS_ERR(dp->pmu)) {
@@ -1634,6 +1746,8 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_train_fops);
 		debugfs_create_file("combo_step", 0200, dp->dbg, dp,
 				    &t2s_dp_combo_step_fops);
+		debugfs_create_file("vidtest", 0200, dp->dbg, dp,
+				    &t2s_dp_vidtest_fops);
 	}
 
 	return 0;

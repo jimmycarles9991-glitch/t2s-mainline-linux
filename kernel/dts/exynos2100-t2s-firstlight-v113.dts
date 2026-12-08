@@ -3068,8 +3068,10 @@ sound {
 		compatible = "t2s,exynos2100-dp";
 		reg = <0x0 0x10ab0000 0x0 0x6da8>,
 			<0x0 0x10ae0000 0x0 0x263c>,
-			<0x0 0x10c00000 0x0 0x200>;
-		reg-names = "ctrl", "phy", "combo-ctrl";
+			<0x0 0x10c00000 0x0 0x200>,
+			<0x0 0x19f20000 0x0 0x10000>,
+			<0x0 0x19f70000 0x0 0x10000>;
+		reg-names = "ctrl", "phy", "combo-ctrl", "decon2", "decon-sub";
 		clocks = <&clk_dp>;
 		clock-names = "aclk";
 		/* v124 M2: DP mux switches (stock dp,aux_sw_oe/sbu_sw_sel/usb_con_sel) */
