@@ -42,7 +42,7 @@ Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing r
 | Onboard UFS root/storage | working | custom `ufs-e2100` host driver (`kernel/drivers/ufs/`) |
 | USB networking and SSH | working | USB composite gadget; the recovery path if anything else breaks |
 | USB host (OTG) | working | DWC3 `dr_mode=otg` + `usb-role-switch`; role flipped via `/sys/class/usb_role/*/role`, VBUS boost driven by the PHY driver via the MAX77705 charger (CNFG_00 BOOST|OTG) — DualSense and phones enumerate as host devices |
-| USB audio | in progress | `CONFIG_SND_USB_AUDIO=y` (USB DACs/dongles) — built in v121, awaiting on-device test |
+| USB audio | in progress | `CONFIG_SND_USB_AUDIO=y` (USB DACs/dongles) — should work, but untested with a direct dongle (none available); a hub+C-Media DAC enumerated and probed as audio/HID, then failed alt-setting selection (`cannot set freq`, reset loop) — likely a CM108 quirk to look at later |
 | Touch (S2DOS05) | working | display sub-PMIC LDOs on the second I2C/USI bus |
 | Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
 | Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
