@@ -327,3 +327,20 @@ stock DT `reference/stock-device-tree/live.dts`.
   at 148500 later).
 - WINCON win1 enable (Android 0x71) stalls framing (FRAME=1,
   DPP DEADLOCK): ch7 has no DPP data. win1 stays disabled.
+
+## 2026-12-09 (later): DRM connector works (plug-in modeset)
+
+- Second simple-display-pipe + DisplayPort connector in
+  exynos2100_scanout; modeset deferred to delayed work (3s),
+  video_start exported from t2s-dp (mux_on required in work
+  context; get_modes context mux_on hangs).
+- Hangs bisected via pstore: manual drm_crtc_send_vblank_event
+  in update double-sends with core fake_vblank (Oops+oops=panic).
+  Removed; fake_vblank delivers. hrtimer vblank for pipe2.
+- EDID: AUX dead at get_modes (no mux) -> CVT fallback mode;
+  post-train EDID read cached in dp driver for later probes.
+- Plug-in: contract -> hotplug -> modeset -> desktop live
+  (scribble proof). Settings primary/scale reconfigure hangs
+  (disable-path commit) - known issue, avoid.
+- fb pool enlarged 64MB -> 96MB (0xfa000000..0x100000000):
+  mutter dumb allocs exhausted 64MB (ENOMEM spin).

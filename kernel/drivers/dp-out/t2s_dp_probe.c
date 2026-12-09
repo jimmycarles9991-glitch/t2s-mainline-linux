@@ -1508,7 +1508,7 @@ static const struct { u16 off; u32 val; } t2s_android_decon2[] = {
 static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 	{ 0x000, 0x40000004 },
 	{ 0x004, 0x00001001 },
-	{ 0x008, 0xff400100 },	/* AFBC_EN=0: raw fb (Android HWC fb is AFBC) */
+	{ 0x008, 0xff400400 },	/* XRGB8888 fmt=4; AFBC_EN=0 raw fb */
 	{ 0x010, 0x04400780 },
 	{ 0x018, 0x04380780 },
 	{ 0x070, 0x00143bb1 },
@@ -1520,7 +1520,7 @@ static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 	{ 0x200, 0x00000001 },
 	{ 0x204, 0x00000001 },
 	{ 0x400, 0x40000000 },
-	{ 0x408, 0xff400100 },
+	{ 0x408, 0xff400400 },
 	{ 0x410, 0x04400780 },
 	{ 0x418, 0x04380780 },
 	{ 0x470, 0x00143bb1 },
@@ -2173,7 +2173,7 @@ static void t2s_dp_fill_pattern(struct t2s_dp *dp)
  * all-win shadow req -> decon_reg_start (LH on, direct on, global
  * shadow; video mode: no trigger). Android-verbatim register templates
  * supply the values vendor computes from DT/panel params. */
-static int t2s_dp_decon2_setup(struct t2s_dp *dp)
+static int t2s_dp_decon2_setup(struct t2s_dp *dp, phys_addr_t fb_override)
 {
 	unsigned int i;
 	u32 size_val = T2S_DP_SIZE_VAL;
@@ -2190,7 +2190,12 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
-	if (!dp->test_fb) {
+	if (fb_override) {
+		/* DRM-driven modeset: fb supplied by scanout driver. */
+		dp->test_fb_dma_phys = fb_override;
+		dp->test_fb_phys = fb_override;
+		dp->fb_full = true;
+	} else if (!dp->test_fb) {
 		/* DPP2 DMA has no iommus in vendor DT: BASEADDR is a
 		 * physical address in the display carveout (Android fb
 		 * at 0xfc200000). dma_alloc_coherent here returns a
@@ -2702,21 +2707,54 @@ static int t2s_dp_cmu_show(struct seq_file *m, void *v)
 DEFINE_SHOW_ATTRIBUTE(t2s_dp_cmu);
 
 /* Full bring-up: combo PHY -> train -> route -> video config. */
-static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
-				    size_t len, loff_t *pos)
+static u8 t2s_dp_edid_cache[128];
+static bool t2s_dp_edid_cached;
+
+static int t2s_dp_video_start(struct t2s_dp *dp, phys_addr_t fb_override)
 {
-	struct t2s_dp *dp = f->private_data;
 	int ret;
 
+	/* mux_on required for AUX/lane-mux (train fails -EIO without
+	 * it). Safe here: called from vidtest write or delayed
+	 * modeset work at idle; get_modes context is the unsafe one. */
 	t2s_dp_mux_on(dp, -1);
+	dev_info(dp->dev, "video_start: enter override=%pad\n", &fb_override);
 	t2s_dp_release_isolation(dp);
+	dev_info(dp->dev, "video_start: isolation released\n");
 	t2s_dp_combo_enable(dp);
+	dev_info(dp->dev, "video_start: combo enabled\n");
 	ret = t2s_dp_check_pll_lock(dp);
 	dev_info(dp->dev, "vidtest: LCPLL lock ret %d\n", ret);
 	ret = t2s_dp_train(dp);
 	dev_info(dp->dev, "vidtest: train ret %d\n", ret);
 	if (ret)
 		return ret;
+	dev_info(dp->dev, "video_start: trained\n");
+	/* AUX is alive post-train: opportunistically cache EDID
+	 * (get_modes-time reads fail -EIO without mux_on). */
+	if (!t2s_dp_edid_cached) {
+		u8 eb[128];
+
+		if (!t2s_dp_edid_read_block(dp, 0, eb)) {
+			unsigned int sum = 0;
+			int j;
+
+			for (j = 0; j < 128; j++)
+				sum += eb[j];
+			if ((sum & 0xff) == 0 &&
+			    !memcmp(eb, "\x00\xff\xff\xff\xff\xff\xff\x00", 8)) {
+				unsigned int s2 = 0;
+
+				eb[126] = 0;
+				for (j = 0; j < 127; j++)
+					s2 += eb[j];
+				eb[127] = (u8)(-s2 & 0xff);
+				memcpy(t2s_dp_edid_cache, eb, 128);
+				t2s_dp_edid_cached = true;
+				dev_info(dp->dev, "video_start: EDID cached\n");
+			}
+		}
+	}
 	t2s_dp_route_decon2_dp(dp);
 	t2s_dp_video_config_1080p60(dp);
 	/* LH channel power (vendor decon_reg_start: lh_p_ch_power(1)
@@ -2731,11 +2769,26 @@ static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
 		dev_info(dp->dev, "vidtest: LH_PWR_ON status=%d (cnt=%d)\n",
 			 !!(readl(dp->ctrl + 0x1c) & BIT(5)), cnt);
 	}
-	ret = t2s_dp_decon2_setup(dp);
+	ret = t2s_dp_decon2_setup(dp, fb_override);
 	dev_info(dp->dev, "vidtest: DONE (decon2 setup ret %d)\n", ret);
-	msleep(120);
-	t2s_dp_vidstate_dump(dp);
-	return len;
+	if (!fb_override) {
+		msleep(120);
+		t2s_dp_vidstate_dump(dp);
+	}
+	/* setup ret logged above; only train failure propagates */
+	return 0;
+}
+
+static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
+				    size_t len, loff_t *pos)
+{
+	struct t2s_dp *dp = f->private_data;
+	int ret;
+
+	ret = t2s_dp_video_start(dp, 0);
+	/* Preserve historic vidtest semantics: train failure
+	 * propagates; setup failure still returns len (logged). */
+	return ret ? ret : len;
 }
 
 
@@ -2747,7 +2800,7 @@ static ssize_t t2s_dp_decon2_write(struct file *f, const char __user *ubuf,
 	int ret;
 
 	t2s_dp_release_isolation(dp);
-	ret = t2s_dp_decon2_setup(dp);
+	ret = t2s_dp_decon2_setup(dp, 0);
 	dev_info(dp->dev, "decon2 trigger ret %d\n", ret);
 	return ret ? ret : len;
 }
@@ -2973,6 +3026,8 @@ static int t2s_dp_phytest_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(t2s_dp_phytest);
 
+static struct t2s_dp *t2s_dp_inst;
+
 static int t2s_dp_probe(struct platform_device *pdev)
 {
 	struct t2s_dp *dp;
@@ -2984,6 +3039,7 @@ static int t2s_dp_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	dp->dev = &pdev->dev;
 	platform_set_drvdata(pdev, dp);
+	t2s_dp_inst = dp;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ctrl");
 	if (!res)
@@ -3176,6 +3232,106 @@ static struct platform_driver t2s_dp_driver = {
 		.of_match_table = t2s_dp_of_match,
 	},
 };
+
+/* --- exports for exynos2100-scanout external DP connector --- */
+extern bool t2s_muic_dp_connected(void);
+extern void x2100_dp_hotplug(void) __attribute__((weak));
+
+bool t2s_dp_ext_connected(void)
+{
+	return t2s_dp_inst && t2s_muic_dp_connected();
+}
+EXPORT_SYMBOL_GPL(t2s_dp_ext_connected);
+
+int t2s_dp_ext_edid(u8 *buf)
+{
+	int ret, i;
+
+	if (!t2s_dp_inst || !buf)
+		return -ENODEV;
+	if (t2s_dp_edid_cached) {
+		memcpy(buf, t2s_dp_edid_cache, 128);
+		return 0;
+	}
+	/* No mux_on: it contends with MUIC pd_work on the opcode
+	 * mailbox and hangs the kernel from get_modes context
+	 * (bisected twice). AUX via fallback CVT mode instead. */
+	t2s_dp_release_isolation(t2s_dp_inst);
+	dev_info(t2s_dp_inst->dev, "ext_edid start\n");
+	for (i = 0; i < 5; i++) {
+		ret = t2s_dp_edid_read_block(t2s_dp_inst, 0, buf);
+		if (!ret) {
+			/* validate header+checksum before caching */
+			unsigned int sum = 0;
+			int j;
+
+			for (j = 0; j < 128; j++)
+				sum += buf[j];
+			if ((sum & 0xff) == 0 &&
+			    !memcmp(buf, "\x00\xff\xff\xff\xff\xff\xff\x00", 8)) {
+				/* Strip extension claim: we serve only
+				 * block 0; DRM rejects short EDIDs that
+				 * promise extension blocks. Fix checksum. */
+				unsigned int s2 = 0;
+				int j2;
+
+				buf[126] = 0;
+				for (j2 = 0; j2 < 127; j2++)
+					s2 += buf[j2];
+				buf[127] = (u8)(-s2 & 0xff);
+				memcpy(t2s_dp_edid_cache, buf, 128);
+				t2s_dp_edid_cached = true;
+				break;
+			}
+			ret = -EINVAL;
+		}
+		msleep(50);
+	}
+	dev_info(t2s_dp_inst->dev, "ext_edid ret %d cached %d\n",
+		 ret, t2s_dp_edid_cached);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(t2s_dp_ext_edid);
+
+int t2s_dp_ext_modeset(phys_addr_t fb_phys)
+{
+	if (!t2s_dp_inst)
+		return -ENODEV;
+	return t2s_dp_video_start(t2s_dp_inst, fb_phys);
+}
+EXPORT_SYMBOL_GPL(t2s_dp_ext_modeset);
+
+void t2s_dp_ext_set_fb(phys_addr_t fb_phys)
+{
+	struct t2s_dp *dp = t2s_dp_inst;
+
+	if (!dp || !dp->dpp2)
+		return;
+	writel((u32)fb_phys, dp->dpp2 + 0x40);
+	writel((u32)fb_phys, dp->dpp2 + 0x44);
+	writel((u32)fb_phys, dp->dpp2 + 0x440);
+	writel((u32)fb_phys, dp->dpp2 + 0x444);
+	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_ALL_WIN, D2_SHD_ALL_WIN);
+}
+EXPORT_SYMBOL_GPL(t2s_dp_ext_set_fb);
+
+void t2s_dp_ext_blank(void)
+{
+	struct t2s_dp *dp = t2s_dp_inst;
+
+	if (!dp || !dp->decon2)
+		return;
+	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON, D2_EN_F | D2_EN, 0);
+}
+EXPORT_SYMBOL_GPL(t2s_dp_ext_blank);
+
+void t2s_dp_ext_hotplug(void)
+{
+	if (x2100_dp_hotplug)
+		x2100_dp_hotplug();
+}
+EXPORT_SYMBOL_GPL(t2s_dp_ext_hotplug);
+
 module_platform_driver(t2s_dp_driver);
 
 MODULE_DESCRIPTION("t2s Exynos2100 DisplayPort probe (read-only)");

@@ -2122,10 +2122,10 @@ index 000000000..20200edd1
 +obj-$(CONFIG_DRM_EXYNOS2100_SCANOUT) += exynos2100_scanout.o
 diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 new file mode 100644
-index 000000000..44ef05e52
+index 000000000..5ae03e923
 --- /dev/null
 +++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
-@@ -0,0 +1,796 @@
+@@ -0,0 +1,1041 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Exynos2100 scanout-only DRM driver (DECON0 window 2 <- DPP DMA1).
@@ -2142,6 +2142,7 @@ index 000000000..44ef05e52
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
 +#include <linux/ktime.h>
++#include <linux/hrtimer.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/of_reserved_mem.h>
@@ -2151,9 +2152,18 @@ index 000000000..44ef05e52
 +
 +#include <drm/drm_atomic_helper.h>
 +#include <drm/drm_connector.h>
++#include <drm/drm_edid.h>
++#include <drm/drm_sysfs.h>
 +#include <drm/drm_drv.h>
 +#include <drm/drm_fb_dma_helper.h>
 +#include <drm/drm_fourcc.h>
++
++/* t2s-dp external connector glue (weak: DP driver may be absent) */
++extern bool t2s_dp_ext_connected(void) __attribute__((weak));
++extern int t2s_dp_ext_edid(u8 *buf) __attribute__((weak));
++extern int t2s_dp_ext_modeset(phys_addr_t fb) __attribute__((weak));
++extern void t2s_dp_ext_set_fb(phys_addr_t fb) __attribute__((weak));
++extern void t2s_dp_ext_blank(void) __attribute__((weak));
 +#include <drm/drm_framebuffer.h>
 +#include <drm/drm_gem_atomic_helper.h>
 +#include <drm/drm_gem_dma_helper.h>
@@ -2202,6 +2212,13 @@ index 000000000..44ef05e52
 +	struct drm_device drm;
 +	struct drm_simple_display_pipe pipe;
 +	struct drm_connector conn;
++	struct drm_simple_display_pipe pipe2;
++	struct drm_connector conn2;
++	bool dp_vbl_ref;
++	bool dp_trained;
++	struct delayed_work dp_modeset_work;
++	struct hrtimer dp_vbl_timer;
++	dma_addr_t dp_fb_phys;
 +	void __iomem *decon, *dma;
 +	void __iomem *dsim;		/* optional: refresh switching */
 +	int cur_refresh;		/* panel rate currently driven (assumed 60 at boot) */
@@ -2469,6 +2486,8 @@ index 000000000..44ef05e52
 +static void x2100_panel_on(struct x2100 *x)
 +{
 +	int ret = 0;
++
++	dev_info(x->drm.dev, "panel_on enter blanked=%d\n", x->panel_blanked);
 +	u8 b9_sleep[] = { 0xB9, 0x00, 0xC0, 0x8C, 0x09, 0x00, 0x00, 0x00, 0x11, 0x03 };
 +	u8 b9_wake[] = { 0xB9, 0x00, 0xC0, 0x8C, 0x09 };
 +	u8 ed_seq[] = { 0xED, 0x04, 0x44 };
@@ -2586,6 +2605,7 @@ index 000000000..44ef05e52
 +	struct x2100 *x = container_of(p, struct x2100, pipe);
 +	struct drm_framebuffer *fb = ps->fb;
 +	dma_addr_t addr;
++
 +	u32 pitch;
 +
 +	if (!fb)
@@ -2638,6 +2658,7 @@ index 000000000..44ef05e52
 +{
 +	struct x2100 *x = container_of(p, struct x2100, pipe);
 +
++	dev_info(x->drm.dev, "panel enable enter blanked=%d\n", x->panel_blanked);
 +	/* Waking from blank: black out the boot buffer first so the panel
 +	 * never lights up stale content before the first flip latches. */
 +	if (x->panel_blanked) {
@@ -2656,7 +2677,9 @@ index 000000000..44ef05e52
 +	struct x2100 *x = container_of(p, struct x2100, pipe);
 +	unsigned long flags;
 +
++	dev_info(x->drm.dev, "panel disable enter\n");
 +	cancel_work_sync(&x->refresh_work);
++	dev_info(x->drm.dev, "panel disable refresh cancelled\n");
 +	spin_lock_irqsave(&x->drm.event_lock, flags);
 +	if (x->pend)
 +		x2100_finish(x, "disable");
@@ -2770,6 +2793,210 @@ index 000000000..44ef05e52
 +
 +static const u32 x2100_formats[] = { DRM_FORMAT_XRGB8888 };
 +
++
++/* --- external DP connector: second pipe on DECON2/DPP2 (t2s-dp) --- */
++static struct x2100 *x2100_inst;
++
++void x2100_dp_hotplug(void)
++{
++	if (x2100_inst)
++		drm_sysfs_hotplug_event(&x2100_inst->drm);
++}
++EXPORT_SYMBOL_GPL(x2100_dp_hotplug);
++
++static bool x2100_dp_ready(void)
++{
++	return t2s_dp_ext_connected && t2s_dp_ext_connected();
++}
++
++static enum drm_mode_status
++x2100_dp_mode_valid(struct drm_simple_display_pipe *p,
++		    const struct drm_display_mode *m)
++{
++	if (m->hdisplay == 1920 && m->vdisplay == 1080 &&
++	    m->clock >= 100000 && m->clock <= 200000)
++		return MODE_OK;
++	return MODE_BAD;
++}
++
++static int x2100_dp_check(struct drm_simple_display_pipe *p,
++			  struct drm_plane_state *ps,
++			  struct drm_crtc_state *cs)
++{
++	struct x2100 *x = container_of(p, struct x2100, pipe2);
++	struct drm_framebuffer *fb = ps->fb;
++	dma_addr_t addr;
++
++	dev_info(x->drm.dev, "DP ext check enter fb=%p\n", fb);
++	if (!fb)
++		return 0;
++	if (fb->format->format != DRM_FORMAT_XRGB8888 ||
++	    fb->width != 1920 || fb->height != 1080) {
++		drm_dbg_kms(&x->drm, "DP ext: unsupported fb %ux%u\n",
++			    fb->width, fb->height);
++		return -EINVAL;
++	}
++	addr = drm_fb_dma_get_gem_addr(fb, ps, 0);
++	dev_info(x->drm.dev, "DP ext check fb %ux%u addr %pad\n",
++		 fb->width, fb->height, &addr);
++	if ((u64)addr >> 32)
++		return -EINVAL;
++	return 0;
++}
++
++static void x2100_dp_modeset_work(struct work_struct *w)
++{
++	struct x2100 *x = container_of(w, struct x2100, dp_modeset_work.work);
++	int ret = -ENODEV;
++
++	if (t2s_dp_ext_modeset)
++		ret = t2s_dp_ext_modeset(x->dp_fb_phys);
++	if (!ret)
++		x->dp_trained = true;
++	dev_info(x->drm.dev, "DP ext modeset(work) ret %d fb %pad\n",
++		 ret, &x->dp_fb_phys);
++}
++
++static void x2100_dp_enable(struct drm_simple_display_pipe *p,
++			    struct drm_crtc_state *cs,
++			    struct drm_plane_state *ps)
++{
++	struct x2100 *x = container_of(p, struct x2100, pipe2);
++
++	dev_info(x->drm.dev, "DP ext enable enter\n");
++	/* Defer the multi-second train/modeset out of atomic
++	 * commit context (hangs bisected 2026-12-09). */
++	if (ps->fb) {
++		x->dp_fb_phys = drm_fb_dma_get_gem_addr(ps->fb, ps, 0);
++		/* Delay past MUIC VDM settling: combo PHY init racing
++		 * pd_work hung the kernel (bisected via dmesg stream). */
++		schedule_delayed_work(&x->dp_modeset_work,
++				      msecs_to_jiffies(3000));
++	}
++	/* No vblank_get: fake-vblank pipe; events sent from update. */
++	dev_info(x->drm.dev, "DP ext enable scheduled\n");
++}
++
++static void x2100_dp_update(struct drm_simple_display_pipe *p,
++			    struct drm_plane_state *old)
++{
++	struct x2100 *x = container_of(p, struct x2100, pipe2);
++
++	/* Do NOT send the vblank event here: drm_atomic_helper_fake_vblank
++	 * delivers it; manual send double-frees (Oops:2116 in
++	 * drm_send_event_helper from x2100_dp_update, bisected via pstore). */
++	/* set_fb touches DPP2 MMIO: only safe after modeset work
++	 * powered/programmed the block (update runs in the same
++	 * commit as enable, delayed work fires seconds later). */
++	if (x->dp_trained && p->plane.state->fb && t2s_dp_ext_set_fb)
++		t2s_dp_ext_set_fb(drm_fb_dma_get_gem_addr(p->plane.state->fb,
++							  p->plane.state, 0));
++}
++
++static void x2100_dp_disable(struct drm_simple_display_pipe *p)
++{
++	struct x2100 *x = container_of(p, struct x2100, pipe2);
++
++	cancel_delayed_work_sync(&x->dp_modeset_work);
++	if (x->dp_trained && t2s_dp_ext_blank)
++		t2s_dp_ext_blank();
++	x->dp_trained = false;
++	dev_info(x->drm.dev, "DP ext disable\n");
++}
++
++static enum hrtimer_restart x2100_dp_vbl_timer(struct hrtimer *t)
++{
++	struct x2100 *x = container_of(t, struct x2100, dp_vbl_timer);
++
++	drm_crtc_handle_vblank(&x->pipe2.crtc);
++	hrtimer_forward_now(t, ms_to_ktime(16));
++	return HRTIMER_RESTART;
++}
++
++static int x2100_dp_enable_vblank(struct drm_simple_display_pipe *p)
++{
++	struct x2100 *x = container_of(p, struct x2100, pipe2);
++
++	hrtimer_start(&x->dp_vbl_timer, ms_to_ktime(16),
++		      HRTIMER_MODE_REL);
++	return 0;
++}
++
++static void x2100_dp_disable_vblank(struct drm_simple_display_pipe *p)
++{
++	struct x2100 *x = container_of(p, struct x2100, pipe2);
++
++	hrtimer_cancel(&x->dp_vbl_timer);
++}
++
++static const struct drm_simple_display_pipe_funcs x2100_dp_pipe_funcs = {
++	.check = x2100_dp_check,
++	.enable = x2100_dp_enable,
++	.disable = x2100_dp_disable,
++	.update = x2100_dp_update,
++	.enable_vblank = x2100_dp_enable_vblank,
++	.disable_vblank = x2100_dp_disable_vblank,
++	.mode_valid = x2100_dp_mode_valid,
++};
++
++static int x2100_dp_get_modes(struct drm_connector *c)
++{
++	u8 edid[128];
++	int count = 0;
++
++	if (t2s_dp_ext_edid && t2s_dp_ext_edid(edid) == 0) {
++		struct drm_display_mode *m, *tmp;
++		int kept = 0;
++
++		count = drm_add_edid_modes(c, (struct edid *)edid);
++		/* Our SST timing is fixed 1080p60: prune everything else. */
++		list_for_each_entry_safe(m, tmp, &c->modes, head) {
++			if (m->hdisplay == 1920 && m->vdisplay == 1080 &&
++			    m->clock >= 100000 && m->clock <= 200000)
++				kept++;
++			else
++				drm_mode_destroy(c->dev, m);
++		}
++		count = kept;
++	}
++	dev_info(c->dev->dev, "DP get_modes: edid count=%d\n", count);
++	dev_info(c->dev->dev, "DP get_modes: fallback check count=%d\n", count);
++	if (!count) {
++		struct drm_display_mode *m;
++
++		m = drm_cvt_mode(c->dev, 1920, 1080, 60, false, false, false);
++		dev_info(c->dev->dev, "DP get_modes: cvt=%p\n", m);
++		if (m) {
++			m->type = DRM_MODE_TYPE_DRIVER |
++				DRM_MODE_TYPE_PREFERRED;
++			drm_mode_probed_add(c, m);
++			count = 1;
++		}
++	}
++	dev_info(c->dev->dev, "DP get_modes done count=%d\n", count);
++	return count;
++}
++
++static enum drm_connector_status x2100_dp_detect(struct drm_connector *c,
++						  bool force)
++{
++	return x2100_dp_ready() ? connector_status_connected :
++				  connector_status_disconnected;
++}
++
++static const struct drm_connector_helper_funcs x2100_dp_conn_helper = {
++	.get_modes = x2100_dp_get_modes,
++};
++
++static const struct drm_connector_funcs x2100_dp_conn_funcs = {
++	.detect = x2100_dp_detect,
++	.reset = drm_atomic_helper_connector_reset,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.destroy = drm_connector_cleanup,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++};
++
 +static int x2100_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
@@ -2812,6 +3039,9 @@ index 000000000..44ef05e52
 +	x->cur_refresh = 60;
 +	x->want_refresh = 60;
 +	INIT_WORK(&x->refresh_work, x2100_refresh_work);
++	INIT_DELAYED_WORK(&x->dp_modeset_work, x2100_dp_modeset_work);
++	hrtimer_setup(&x->dp_vbl_timer, x2100_dp_vbl_timer,
++		    CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +
 +	x->boot_base = readl(x->dma + DMA_BASEADDR_Y8);
 +	x->boot_size = readl(x->dma + DMA_SRC_SIZE);
@@ -2834,13 +3064,13 @@ index 000000000..44ef05e52
 +	ret = drmm_mode_config_init(&x->drm);
 +	if (ret)
 +		return ret;
-+	x->drm.mode_config.min_width = W;
-+	x->drm.mode_config.max_width = W;
-+	x->drm.mode_config.min_height = H;
++	x->drm.mode_config.min_width = 320;
++	x->drm.mode_config.max_width = 1920;
++	x->drm.mode_config.min_height = 200;
 +	x->drm.mode_config.max_height = H;
 +	x->drm.mode_config.funcs = &x2100_mode_funcs;
 +
-+	ret = drm_vblank_init(&x->drm, 1);
++	ret = drm_vblank_init(&x->drm, 2);
 +	if (ret)
 +		return ret;
 +
@@ -2857,7 +3087,22 @@ index 000000000..44ef05e52
 +	if (ret)
 +		return ret;
 +
++	ret = drm_connector_init(&x->drm, &x->conn2, &x2100_dp_conn_funcs,
++				 DRM_MODE_CONNECTOR_DisplayPort);
++	if (ret)
++		return ret;
++	drm_connector_helper_add(&x->conn2, &x2100_dp_conn_helper);
++
++	ret = drm_simple_display_pipe_init(&x->drm, &x->pipe2,
++					   &x2100_dp_pipe_funcs,
++					   x2100_formats,
++					   ARRAY_SIZE(x2100_formats), NULL,
++					   &x->conn2);
++	if (ret)
++		return ret;
++
 +	drm_mode_config_reset(&x->drm);
++	x2100_inst = x;
 +	platform_set_drvdata(pdev, x);
 +
 +	/* IRQs last: the handlers use the CRTC and vblank state set up above. */
@@ -3114,10 +3359,10 @@ index 21ddf4502..053fe9f87 100644
  	.desc			= DRIVER_DESC,
 diff --git a/drivers/gpu/drm/t2s_dp_probe.c b/drivers/gpu/drm/t2s_dp_probe.c
 new file mode 100644
-index 000000000..2f026ef43
+index 000000000..8a1cbb683
 --- /dev/null
 +++ b/drivers/gpu/drm/t2s_dp_probe.c
-@@ -0,0 +1,3201 @@
+@@ -0,0 +1,3338 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * t2s DP-out probe (milestone 1 of DP bring-up, see docs/DP_OUT.md).
@@ -4628,7 +4873,7 @@ index 000000000..2f026ef43
 +static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 +	{ 0x000, 0x40000004 },
 +	{ 0x004, 0x00001001 },
-+	{ 0x008, 0xff400100 },	/* AFBC_EN=0: raw fb (Android HWC fb is AFBC) */
++	{ 0x008, 0xff400400 },	/* XRGB8888 fmt=4; AFBC_EN=0 raw fb */
 +	{ 0x010, 0x04400780 },
 +	{ 0x018, 0x04380780 },
 +	{ 0x070, 0x00143bb1 },
@@ -4640,7 +4885,7 @@ index 000000000..2f026ef43
 +	{ 0x200, 0x00000001 },
 +	{ 0x204, 0x00000001 },
 +	{ 0x400, 0x40000000 },
-+	{ 0x408, 0xff400100 },
++	{ 0x408, 0xff400400 },
 +	{ 0x410, 0x04400780 },
 +	{ 0x418, 0x04380780 },
 +	{ 0x470, 0x00143bb1 },
@@ -4661,25 +4906,6 @@ index 000000000..2f026ef43
 +	{ 0x044, 0x0391056c },
 +	{ 0x804, 0x00ff0d02 },
 +	{ 0x808, 0x060b060b },
-+	{ 0x810, 0x0437077f },
-+	{ 0xd10, 0x00010000 },
-+	{ 0xd14, 0x00010000 },
-+	{ 0xd18, 0x00010000 },
-+	{ 0xd1c, 0x00010000 },
-+};
-+
-+/* WINREGS win1 slot (Android DeX live): bottom-strip window
-+ * (start Y=1024), wincon ch7. Android enables win0+win1; ours had
-+ * win1 disabled -> DPP2 starved (diff vs dexdump-part1, 2026-12-09). */
-+static const struct { u16 off; u32 val; } t2s_android_win_slot1[] = {
-+	{ 0x000, 0x00000001 },
-+	{ 0x004, 0x00ff0d02 },
-+	{ 0x008, 0x060b060b },
-+	{ 0x00c, 0x04000000 },
-+	{ 0x010, 0x0437077f },
-+	{ 0x804, 0x00ff0d02 },
-+	{ 0x808, 0x060b060b },
-+	{ 0x80c, 0x04000000 },
 +	{ 0x810, 0x0437077f },
 +	{ 0xd10, 0x00010000 },
 +	{ 0xd14, 0x00010000 },
@@ -5312,7 +5538,7 @@ index 000000000..2f026ef43
 + * all-win shadow req -> decon_reg_start (LH on, direct on, global
 + * shadow; video mode: no trigger). Android-verbatim register templates
 + * supply the values vendor computes from DT/panel params. */
-+static int t2s_dp_decon2_setup(struct t2s_dp *dp)
++static int t2s_dp_decon2_setup(struct t2s_dp *dp, phys_addr_t fb_override)
 +{
 +	unsigned int i;
 +	u32 size_val = T2S_DP_SIZE_VAL;
@@ -5329,7 +5555,12 @@ index 000000000..2f026ef43
 +
 +	if (!dp->decon2 || !dp->dpp2)
 +		return -ENODEV;
-+	if (!dp->test_fb) {
++	if (fb_override) {
++		/* DRM-driven modeset: fb supplied by scanout driver. */
++		dp->test_fb_dma_phys = fb_override;
++		dp->test_fb_phys = fb_override;
++		dp->fb_full = true;
++	} else if (!dp->test_fb) {
 +		/* DPP2 DMA has no iommus in vendor DT: BASEADDR is a
 +		 * physical address in the display carveout (Android fb
 +		 * at 0xfc200000). dma_alloc_coherent here returns a
@@ -5841,21 +6072,54 @@ index 000000000..2f026ef43
 +DEFINE_SHOW_ATTRIBUTE(t2s_dp_cmu);
 +
 +/* Full bring-up: combo PHY -> train -> route -> video config. */
-+static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
-+				    size_t len, loff_t *pos)
++static u8 t2s_dp_edid_cache[128];
++static bool t2s_dp_edid_cached;
++
++static int t2s_dp_video_start(struct t2s_dp *dp, phys_addr_t fb_override)
 +{
-+	struct t2s_dp *dp = f->private_data;
 +	int ret;
 +
++	/* mux_on required for AUX/lane-mux (train fails -EIO without
++	 * it). Safe here: called from vidtest write or delayed
++	 * modeset work at idle; get_modes context is the unsafe one. */
 +	t2s_dp_mux_on(dp, -1);
++	dev_info(dp->dev, "video_start: enter override=%pad\n", &fb_override);
 +	t2s_dp_release_isolation(dp);
++	dev_info(dp->dev, "video_start: isolation released\n");
 +	t2s_dp_combo_enable(dp);
++	dev_info(dp->dev, "video_start: combo enabled\n");
 +	ret = t2s_dp_check_pll_lock(dp);
 +	dev_info(dp->dev, "vidtest: LCPLL lock ret %d\n", ret);
 +	ret = t2s_dp_train(dp);
 +	dev_info(dp->dev, "vidtest: train ret %d\n", ret);
 +	if (ret)
 +		return ret;
++	dev_info(dp->dev, "video_start: trained\n");
++	/* AUX is alive post-train: opportunistically cache EDID
++	 * (get_modes-time reads fail -EIO without mux_on). */
++	if (!t2s_dp_edid_cached) {
++		u8 eb[128];
++
++		if (!t2s_dp_edid_read_block(dp, 0, eb)) {
++			unsigned int sum = 0;
++			int j;
++
++			for (j = 0; j < 128; j++)
++				sum += eb[j];
++			if ((sum & 0xff) == 0 &&
++			    !memcmp(eb, "\x00\xff\xff\xff\xff\xff\xff\x00", 8)) {
++				unsigned int s2 = 0;
++
++				eb[126] = 0;
++				for (j = 0; j < 127; j++)
++					s2 += eb[j];
++				eb[127] = (u8)(-s2 & 0xff);
++				memcpy(t2s_dp_edid_cache, eb, 128);
++				t2s_dp_edid_cached = true;
++				dev_info(dp->dev, "video_start: EDID cached\n");
++			}
++		}
++	}
 +	t2s_dp_route_decon2_dp(dp);
 +	t2s_dp_video_config_1080p60(dp);
 +	/* LH channel power (vendor decon_reg_start: lh_p_ch_power(1)
@@ -5870,11 +6134,26 @@ index 000000000..2f026ef43
 +		dev_info(dp->dev, "vidtest: LH_PWR_ON status=%d (cnt=%d)\n",
 +			 !!(readl(dp->ctrl + 0x1c) & BIT(5)), cnt);
 +	}
-+	ret = t2s_dp_decon2_setup(dp);
++	ret = t2s_dp_decon2_setup(dp, fb_override);
 +	dev_info(dp->dev, "vidtest: DONE (decon2 setup ret %d)\n", ret);
-+	msleep(120);
-+	t2s_dp_vidstate_dump(dp);
-+	return len;
++	if (!fb_override) {
++		msleep(120);
++		t2s_dp_vidstate_dump(dp);
++	}
++	/* setup ret logged above; only train failure propagates */
++	return 0;
++}
++
++static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
++				    size_t len, loff_t *pos)
++{
++	struct t2s_dp *dp = f->private_data;
++	int ret;
++
++	ret = t2s_dp_video_start(dp, 0);
++	/* Preserve historic vidtest semantics: train failure
++	 * propagates; setup failure still returns len (logged). */
++	return ret ? ret : len;
 +}
 +
 +
@@ -5886,7 +6165,7 @@ index 000000000..2f026ef43
 +	int ret;
 +
 +	t2s_dp_release_isolation(dp);
-+	ret = t2s_dp_decon2_setup(dp);
++	ret = t2s_dp_decon2_setup(dp, 0);
 +	dev_info(dp->dev, "decon2 trigger ret %d\n", ret);
 +	return ret ? ret : len;
 +}
@@ -6112,6 +6391,8 @@ index 000000000..2f026ef43
 +}
 +DEFINE_SHOW_ATTRIBUTE(t2s_dp_phytest);
 +
++static struct t2s_dp *t2s_dp_inst;
++
 +static int t2s_dp_probe(struct platform_device *pdev)
 +{
 +	struct t2s_dp *dp;
@@ -6123,6 +6404,7 @@ index 000000000..2f026ef43
 +		return -ENOMEM;
 +	dp->dev = &pdev->dev;
 +	platform_set_drvdata(pdev, dp);
++	t2s_dp_inst = dp;
 +
 +	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ctrl");
 +	if (!res)
@@ -6315,6 +6597,106 @@ index 000000000..2f026ef43
 +		.of_match_table = t2s_dp_of_match,
 +	},
 +};
++
++/* --- exports for exynos2100-scanout external DP connector --- */
++extern bool t2s_muic_dp_connected(void);
++extern void x2100_dp_hotplug(void) __attribute__((weak));
++
++bool t2s_dp_ext_connected(void)
++{
++	return t2s_dp_inst && t2s_muic_dp_connected();
++}
++EXPORT_SYMBOL_GPL(t2s_dp_ext_connected);
++
++int t2s_dp_ext_edid(u8 *buf)
++{
++	int ret, i;
++
++	if (!t2s_dp_inst || !buf)
++		return -ENODEV;
++	if (t2s_dp_edid_cached) {
++		memcpy(buf, t2s_dp_edid_cache, 128);
++		return 0;
++	}
++	/* No mux_on: it contends with MUIC pd_work on the opcode
++	 * mailbox and hangs the kernel from get_modes context
++	 * (bisected twice). AUX via fallback CVT mode instead. */
++	t2s_dp_release_isolation(t2s_dp_inst);
++	dev_info(t2s_dp_inst->dev, "ext_edid start\n");
++	for (i = 0; i < 5; i++) {
++		ret = t2s_dp_edid_read_block(t2s_dp_inst, 0, buf);
++		if (!ret) {
++			/* validate header+checksum before caching */
++			unsigned int sum = 0;
++			int j;
++
++			for (j = 0; j < 128; j++)
++				sum += buf[j];
++			if ((sum & 0xff) == 0 &&
++			    !memcmp(buf, "\x00\xff\xff\xff\xff\xff\xff\x00", 8)) {
++				/* Strip extension claim: we serve only
++				 * block 0; DRM rejects short EDIDs that
++				 * promise extension blocks. Fix checksum. */
++				unsigned int s2 = 0;
++				int j2;
++
++				buf[126] = 0;
++				for (j2 = 0; j2 < 127; j2++)
++					s2 += buf[j2];
++				buf[127] = (u8)(-s2 & 0xff);
++				memcpy(t2s_dp_edid_cache, buf, 128);
++				t2s_dp_edid_cached = true;
++				break;
++			}
++			ret = -EINVAL;
++		}
++		msleep(50);
++	}
++	dev_info(t2s_dp_inst->dev, "ext_edid ret %d cached %d\n",
++		 ret, t2s_dp_edid_cached);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(t2s_dp_ext_edid);
++
++int t2s_dp_ext_modeset(phys_addr_t fb_phys)
++{
++	if (!t2s_dp_inst)
++		return -ENODEV;
++	return t2s_dp_video_start(t2s_dp_inst, fb_phys);
++}
++EXPORT_SYMBOL_GPL(t2s_dp_ext_modeset);
++
++void t2s_dp_ext_set_fb(phys_addr_t fb_phys)
++{
++	struct t2s_dp *dp = t2s_dp_inst;
++
++	if (!dp || !dp->dpp2)
++		return;
++	writel((u32)fb_phys, dp->dpp2 + 0x40);
++	writel((u32)fb_phys, dp->dpp2 + 0x44);
++	writel((u32)fb_phys, dp->dpp2 + 0x440);
++	writel((u32)fb_phys, dp->dpp2 + 0x444);
++	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_ALL_WIN, D2_SHD_ALL_WIN);
++}
++EXPORT_SYMBOL_GPL(t2s_dp_ext_set_fb);
++
++void t2s_dp_ext_blank(void)
++{
++	struct t2s_dp *dp = t2s_dp_inst;
++
++	if (!dp || !dp->decon2)
++		return;
++	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON, D2_EN_F | D2_EN, 0);
++}
++EXPORT_SYMBOL_GPL(t2s_dp_ext_blank);
++
++void t2s_dp_ext_hotplug(void)
++{
++	if (x2100_dp_hotplug)
++		x2100_dp_hotplug();
++}
++EXPORT_SYMBOL_GPL(t2s_dp_ext_hotplug);
++
 +module_platform_driver(t2s_dp_driver);
 +
 +MODULE_DESCRIPTION("t2s Exynos2100 DisplayPort probe (read-only)");
@@ -121017,10 +121399,10 @@ index 000000000..8f5146ae5
 +MODULE_DESCRIPTION("Image Loader");
 diff --git a/drivers/soc/samsung/t2s_max77705_muic.c b/drivers/soc/samsung/t2s_max77705_muic.c
 new file mode 100644
-index 000000000..40a40ce27
+index 000000000..a6169d6cc
 --- /dev/null
 +++ b/drivers/soc/samsung/t2s_max77705_muic.c
-@@ -0,0 +1,769 @@
+@@ -0,0 +1,792 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * t2s_max77705_muic.c - MAX77705 MUIC (USB-C PDIC) driver, DP-out M4.
@@ -121259,6 +121641,8 @@ index 000000000..40a40ce27
 +}
 +
 +/* PD event work: SourceCap arrived -> fetch caps, select PDO1. */
++static void t2s_muic_dp_notify(void);
++
 +static void t2s_muic_pd_work(struct work_struct *work)
 +{
 +	struct t2s_muic *m = container_of(work, struct t2s_muic, pd_work);
@@ -121462,6 +121846,7 @@ index 000000000..40a40ce27
 +		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DP_CONFIGURE, resp);
 +		dev_info(&m->i2c->dev, "DP ALT MODE CONFIGURED pin %c (fetch ret %d)\n",
 +			 m->dp_pin, ret);
++		t2s_muic_dp_notify();
 +	}
 +}
 +
@@ -121486,6 +121871,8 @@ index 000000000..40a40ce27
 +
 +/* Shared event dispatch: called from threaded IRQ and from poll work
 + * (fallback). Reads (and thus clears) MUIC interrupt registers. */
++static void t2s_muic_dp_notify(void);
++
 +static bool t2s_muic_dispatch(struct t2s_muic *m)
 +{
 +	int uic = t2s_muic_read(m, MUIC_UIC_INT);
@@ -121552,6 +121939,7 @@ index 000000000..40a40ce27
 +			dev_info(&m->i2c->dev, "CC detach, reset PD state\n");
 +			m->contract_done = false;
 +			m->vdm_started = false;
++			t2s_muic_dp_notify();
 +		}
 +	}
 +	return handled;
@@ -121649,6 +122037,22 @@ index 000000000..40a40ce27
 +	.write = t2s_muic_opcode_write_file,
 +};
 +
++static struct t2s_muic *t2s_muic_inst;
++
++extern void t2s_dp_ext_hotplug(void) __attribute__((weak));
++
++bool t2s_muic_dp_connected(void)
++{
++	return t2s_muic_inst && t2s_muic_inst->contract_done;
++}
++EXPORT_SYMBOL_GPL(t2s_muic_dp_connected);
++
++static void t2s_muic_dp_notify(void)
++{
++	if (t2s_dp_ext_hotplug)
++		t2s_dp_ext_hotplug();
++}
++
 +static int t2s_muic_probe(struct i2c_client *i2c)
 +{
 +	struct t2s_muic *m;
@@ -121666,6 +122070,7 @@ index 000000000..40a40ce27
 +	INIT_WORK(&m->pd_work, t2s_muic_pd_work);
 +	INIT_WORK(&m->attn_work, t2s_muic_attn_work);
 +	i2c_set_clientdata(i2c, m);
++	t2s_muic_inst = m;
 +
 +	ret = t2s_muic_read(m, MUIC_HW_REV);
 +	if (ret < 0)

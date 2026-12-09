@@ -236,6 +236,8 @@ static const char *t2s_muic_op_name(u8 op)
 }
 
 /* PD event work: SourceCap arrived -> fetch caps, select PDO1. */
+static void t2s_muic_dp_notify(void);
+
 static void t2s_muic_pd_work(struct work_struct *work)
 {
 	struct t2s_muic *m = container_of(work, struct t2s_muic, pd_work);
@@ -439,6 +441,7 @@ static void t2s_muic_vdm_run(struct t2s_muic *m)
 		ret = t2s_muic_vdm_fetch(m, MUIC_VDM_DP_CONFIGURE, resp);
 		dev_info(&m->i2c->dev, "DP ALT MODE CONFIGURED pin %c (fetch ret %d)\n",
 			 m->dp_pin, ret);
+		t2s_muic_dp_notify();
 	}
 }
 
@@ -463,6 +466,8 @@ static void t2s_muic_attn_work(struct work_struct *work)
 
 /* Shared event dispatch: called from threaded IRQ and from poll work
  * (fallback). Reads (and thus clears) MUIC interrupt registers. */
+static void t2s_muic_dp_notify(void);
+
 static bool t2s_muic_dispatch(struct t2s_muic *m)
 {
 	int uic = t2s_muic_read(m, MUIC_UIC_INT);
@@ -529,6 +534,7 @@ static bool t2s_muic_dispatch(struct t2s_muic *m)
 			dev_info(&m->i2c->dev, "CC detach, reset PD state\n");
 			m->contract_done = false;
 			m->vdm_started = false;
+			t2s_muic_dp_notify();
 		}
 	}
 	return handled;
@@ -626,6 +632,22 @@ static const struct file_operations t2s_muic_opcode_fops = {
 	.write = t2s_muic_opcode_write_file,
 };
 
+static struct t2s_muic *t2s_muic_inst;
+
+extern void t2s_dp_ext_hotplug(void) __attribute__((weak));
+
+bool t2s_muic_dp_connected(void)
+{
+	return t2s_muic_inst && t2s_muic_inst->contract_done;
+}
+EXPORT_SYMBOL_GPL(t2s_muic_dp_connected);
+
+static void t2s_muic_dp_notify(void)
+{
+	if (t2s_dp_ext_hotplug)
+		t2s_dp_ext_hotplug();
+}
+
 static int t2s_muic_probe(struct i2c_client *i2c)
 {
 	struct t2s_muic *m;
@@ -643,6 +665,7 @@ static int t2s_muic_probe(struct i2c_client *i2c)
 	INIT_WORK(&m->pd_work, t2s_muic_pd_work);
 	INIT_WORK(&m->attn_work, t2s_muic_attn_work);
 	i2c_set_clientdata(i2c, m);
+	t2s_muic_inst = m;
 
 	ret = t2s_muic_read(m, MUIC_HW_REV);
 	if (ret < 0)

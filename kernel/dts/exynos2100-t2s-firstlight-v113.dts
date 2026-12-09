@@ -417,7 +417,7 @@ reserved-memory {
 		 * needs a no-map reservation. 0x2000000 = two 16 MiB slots (dma-coherent pool rounds each 10.4 MB frame up to order 12). */
 		fb_scanout: fb@fa000000 {
 			compatible = "shared-dma-pool";
-			reg = <0x0 0xfa000000 0x0 0x04000000>;
+			reg = <0x0 0xfa000000 0x0 0x06000000>;
 			no-map;
 		};
 		/* v12: 1 MiB scratch for the UFS DMA test (init 'd' command). no-map => the kernel never touches it, /dev/mem maps it
