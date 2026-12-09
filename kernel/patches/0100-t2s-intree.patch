@@ -44779,7 +44779,7 @@ index 81fe0b08a..78a826b91 100644
  			.data = &exynos7_wkup_irq_chip },
  	{ .compatible = "samsung,exynosautov920-wakeup-eint",
 diff --git a/drivers/power/supply/max17042_battery.c b/drivers/power/supply/max17042_battery.c
-index cbf3ac9c3..501df1e12 100644
+index cbf3ac9c3..2e516025a 100644
 --- a/drivers/power/supply/max17042_battery.c
 +++ b/drivers/power/supply/max17042_battery.c
 @@ -297,7 +297,8 @@ static int max17042_get_property(struct power_supply *psy,
@@ -44792,6 +44792,48 @@ index cbf3ac9c3..501df1e12 100644
  		break;
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		ret = regmap_read(map, MAX17042_MinMaxVolt, &data);
+@@ -477,8 +478,39 @@ static int max17042_get_property(struct power_supply *psy,
+ 		break;
+ 	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
+ 		if (chip->chip_type != MAXIM_DEVICE_TYPE_MAX17055 &&
+-		    chip->chip_type != MAXIM_DEVICE_TYPE_MAX77759)
+-			return -EINVAL;
++		    chip->chip_type != MAXIM_DEVICE_TYPE_MAX77759) {
++			/* t2s: MAX17042 (incl. MAX77705 FG) has no TTF
++			 * register; estimate from charge delta / avg
++			 * current so userspace gets a value. */
++			u32 fullcap, repcap, avgcur;
++			s64 full_uah, now_uah, cur_ua;
++
++			ret = regmap_read(map, MAX17042_FullCAP, &fullcap);
++			if (ret < 0)
++				return ret;
++			ret = regmap_read(map, MAX17042_RepCap, &repcap);
++			if (ret < 0)
++				return ret;
++			ret = regmap_read(map, MAX17042_AvgCurrent, &avgcur);
++			if (ret < 0)
++				return ret;
++			full_uah = (s64)fullcap * MAX17042_CAPACITY_LSB *
++				chip->task_period /
++				MAX17042_DEFAULT_TASK_PERIOD / chip->r_sns;
++			now_uah = (s64)repcap * MAX17042_CAPACITY_LSB *
++				chip->task_period /
++				MAX17042_DEFAULT_TASK_PERIOD / chip->r_sns;
++			cur_ua = div_s64(sign_extend64(avgcur, 15) *
++					 MAX17042_CURRENT_LSB, chip->r_sns);
++			if (cur_ua <= 0)
++				return -ENODATA;
++			if (now_uah >= full_uah) {
++				val->intval = 0;
++				break;
++			}
++			val->intval = (full_uah - now_uah) * 3600 / cur_ua;
++			break;
++		}
+ 
+ 		ret = regmap_read(map, MAX17055_TTF, &data);
+ 		if (ret < 0)
 diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
 index 5a764cec8..45bad184c 100644
 --- a/drivers/regulator/Makefile

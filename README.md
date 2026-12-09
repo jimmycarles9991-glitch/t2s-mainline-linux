@@ -47,7 +47,7 @@ Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing r
 | Power/volume keys | working | S2MPS23 PMIC power key over ACPM, gpio-keys-polled volume keys |
 | Wi-Fi (BCM4375) | working | Exynos PCIe host + brcmfmac PCIe, in-tree |
 | Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment`; **audio-out works glitch-free** via PipeWire A2DP (bypasses the ABOX DSP) — the HOST_WAKE_BT line (gpa2-3) is wired like stock, which fixed periodic A2DP stutter |
-| Charging (USB-PD) | working | MAX77705 charger + max17042 fuel gauge (`CONFIG_CHARGER_MAX77705=y` in `kernel/config/t2s-v21.fragment`), AICL input-current adaptation — 17W PD charging observed |
+| Charging (USB-PD) + battery stats | working | MAX77705 charger + max17042 fuel gauge (`CONFIG_CHARGER_MAX77705=y` in `kernel/config/t2s-v21.fragment`), AICL input-current adaptation — 17W PD charging observed; full stats exposed (capacity, charge_full vs design = health %, cycle count, voltages/currents, temp, computed time-to-full/empty estimates) |
 | Suspend/resume | working | power button suspends via logind (`HandlePowerKey=suspend`), wakes on press |
 | Thermal | working | ACPM TMU zones (big/mid/little/g3d/isp/npu/cp) registered as thermal zones in the ACPM RTC driver (`t2s_acpm_rtc.c`), temps in °C×1000 under `/sys/class/thermal` |
 | Haptics | working | CS40L2X haptics driver + firmware (packed in the initramfs) |
