@@ -344,3 +344,47 @@ stock DT `reference/stock-device-tree/live.dts`.
   (disable-path commit) - known issue, avoid.
 - fb pool enlarged 64MB -> 96MB (0xfa000000..0x100000000):
   mutter dumb allocs exhausted 64MB (ENOMEM spin).
+
+## 2026-12-09 (vblank root cause, DP parked)
+
+- Live flips never complete: mutter commits time out
+  ("commit wait timed out" 10s cadence). Root cause: simple-pipe
+  crtc1 has vblank initialized but no get_vblank_counter ->
+  drm_update_vblank_count diff=0 forever (hrtimer fires,
+  handle_vblank runs, count frozen). wait_for_vblanks stalls.
+- vblank_on in enable was WRONG fix (private refcount games):
+  reverted. Fallback = 42deb65-equivalent (static display,
+  no plug hang).
+- Proper fix options when resumed:
+  A) manual crtc for pipe2 with get_vblank_counter returning
+     hrtimer-fed atomic counter (drop simple pipe for pipe2).
+  B) cs->no_vblank=true in pipe2 check + enable_vblank return
+     -EINVAL (fake_vblank delivers, wait_for_vblanks skips).
+  Option A cleaner.
+- Settings primary/scale reconfigure hangs - likely same
+  vblank/commit area + panel disable cycle; revisit with A.
+
+## 2026-12-09 (vblank fix candidate + panel 120 regression)
+
+- Simple-pipe crtc has no get_vblank_counter -> core count never
+  advances -> commit waits time out. Fix candidate: pipe2 check
+  sets cs->no_vblank=true (fake_vblank delivers) +
+  enable_vblank=-EINVAL (wait_for_vblanks skips). Untested.
+- Panel 120Hz: persistent orange after switch (worked in v123).
+  Vendor sequence identical; suspect DSIM write failures in
+  refresh work (check "panel refresh -> 120 Hz ret N").
+
+## 2026-12-09 (manual CRTC + vblank, train EQ regression?)
+
+- Manual CRTC for pipe2 (simple pipe has no get_vblank_counter):
+  hrtimer increments atomic64 counter + handle_vblank; enable
+  holds vblank ref (offdelay>0 skip-enable workaround);
+  atomic_flush arms event (drm_crtc_arm_vblank_event).
+- Flip events then delivered; mutter flips live (buffer-age
+  damage strip was the frozen-counter symptom).
+- Panel 120Hz regression was post-v123 sleep/displayon cycle
+  (refresh work cancelled by disable + blanked early-return);
+  fixed by restoring v123 enable/disable + reschedule guards.
+- Train EQ intermittently stuck at 0x11 (CR done, no EQ) after
+  many replugs/power cycles - likely sink/cable state; power
+  cycle monitor + replug (flip orientation) recovers.

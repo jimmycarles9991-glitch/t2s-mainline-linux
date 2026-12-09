@@ -2122,10 +2122,10 @@ index 000000000..20200edd1
 +obj-$(CONFIG_DRM_EXYNOS2100_SCANOUT) += exynos2100_scanout.o
 diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 new file mode 100644
-index 000000000..5ae03e923
+index 000000000..283432184
 --- /dev/null
 +++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
-@@ -0,0 +1,1041 @@
+@@ -0,0 +1,1110 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Exynos2100 scanout-only DRM driver (DECON0 window 2 <- DPP DMA1).
@@ -2153,6 +2153,8 @@ index 000000000..5ae03e923
 +#include <drm/drm_atomic_helper.h>
 +#include <drm/drm_connector.h>
 +#include <drm/drm_edid.h>
++#include <drm/drm_atomic.h>
++#include <drm/drm_plane.h>
 +#include <drm/drm_sysfs.h>
 +#include <drm/drm_drv.h>
 +#include <drm/drm_fb_dma_helper.h>
@@ -2212,8 +2214,11 @@ index 000000000..5ae03e923
 +	struct drm_device drm;
 +	struct drm_simple_display_pipe pipe;
 +	struct drm_connector conn;
-+	struct drm_simple_display_pipe pipe2;
++	struct drm_crtc crtc2;
++	struct drm_plane plane2;
++	struct drm_encoder enc2;
 +	struct drm_connector conn2;
++	atomic64_t dp_vbl_count;
 +	bool dp_vbl_ref;
 +	bool dp_trained;
 +	struct delayed_work dp_modeset_work;
@@ -2518,6 +2523,7 @@ index 000000000..5ae03e923
 +	ret |= x2100_dsim_short1(x->dsim, 0xF7, 0x0F);
 +	ret |= x2100_dsim_short0(x->dsim, 0x29);	/* DISPON */
 +	ret |= x2100_dsim_long3(x->dsim, 0xF0, 0xA5, 0xA5);
++	x->cur_refresh = x->want_refresh;
 +	x->panel_blanked = false;
 +	dev_info(x->drm.dev, "panel displayon (full) ret %d\n", ret);
 +}
@@ -2543,7 +2549,7 @@ index 000000000..5ae03e923
 +	 * 48 Hz path removed entirely: it was reachable via the old
 +	 * bucketing of invalid/0 Hz modes at blank/shutdown and wrote
 +	 * the corrupting AOR/VFP config (see x2100_queue_refresh). */
-+	if (!x->dsim || hz == x->cur_refresh || x->panel_blanked)
++	if (!x->dsim || hz == x->cur_refresh)
 +		return;
 +	if (hz != 60 && hz != 120)
 +		return;
@@ -2658,13 +2664,6 @@ index 000000000..5ae03e923
 +{
 +	struct x2100 *x = container_of(p, struct x2100, pipe);
 +
-+	dev_info(x->drm.dev, "panel enable enter blanked=%d\n", x->panel_blanked);
-+	/* Waking from blank: black out the boot buffer first so the panel
-+	 * never lights up stale content before the first flip latches. */
-+	if (x->panel_blanked) {
-+		x2100_blank_boot_buffer(x);
-+		x2100_panel_on(x);
-+	}
 +	drm_crtc_vblank_on(&p->crtc);
 +	x2100_queue_refresh(x, drm_mode_vrefresh(&cs->mode));
 +	if (ps->fb)
@@ -2677,23 +2676,11 @@ index 000000000..5ae03e923
 +	struct x2100 *x = container_of(p, struct x2100, pipe);
 +	unsigned long flags;
 +
-+	dev_info(x->drm.dev, "panel disable enter\n");
-+	cancel_work_sync(&x->refresh_work);
-+	dev_info(x->drm.dev, "panel disable refresh cancelled\n");
 +	spin_lock_irqsave(&x->drm.event_lock, flags);
 +	if (x->pend)
 +		x2100_finish(x, "disable");
 +	spin_unlock_irqrestore(&x->drm.event_lock, flags);
-+	/* Blank the panel before handing scanout back to the bootloader
-+	 * buffer, otherwise the stale buffer flashes on screen. Full
-+	 * vendor sleep (DISPOFF+SLPIN); enable replays full displayon. */
-+	x2100_panel_sleep(x);
 +	drm_crtc_vblank_off(&p->crtc);
-+	/* Zero the bootloader buffer BEFORE pointing DECON at it: if the
-+	 * panel-sleep commands ever fail to take effect, the restored
-+	 * buffer must already be black (v123d residual minor mumble on
-+	 * reboot was this ordering window). */
-+	x2100_blank_boot_buffer(x);
 +	/* Hand scanout back to the bootloader buffer and geometry (simpledrm). */
 +	writel(x->boot_base, x->dma + DMA_BASEADDR_Y8);
 +	writel(x->boot_size, x->dma + DMA_SRC_SIZE);
@@ -2809,41 +2796,6 @@ index 000000000..5ae03e923
 +	return t2s_dp_ext_connected && t2s_dp_ext_connected();
 +}
 +
-+static enum drm_mode_status
-+x2100_dp_mode_valid(struct drm_simple_display_pipe *p,
-+		    const struct drm_display_mode *m)
-+{
-+	if (m->hdisplay == 1920 && m->vdisplay == 1080 &&
-+	    m->clock >= 100000 && m->clock <= 200000)
-+		return MODE_OK;
-+	return MODE_BAD;
-+}
-+
-+static int x2100_dp_check(struct drm_simple_display_pipe *p,
-+			  struct drm_plane_state *ps,
-+			  struct drm_crtc_state *cs)
-+{
-+	struct x2100 *x = container_of(p, struct x2100, pipe2);
-+	struct drm_framebuffer *fb = ps->fb;
-+	dma_addr_t addr;
-+
-+	dev_info(x->drm.dev, "DP ext check enter fb=%p\n", fb);
-+	if (!fb)
-+		return 0;
-+	if (fb->format->format != DRM_FORMAT_XRGB8888 ||
-+	    fb->width != 1920 || fb->height != 1080) {
-+		drm_dbg_kms(&x->drm, "DP ext: unsupported fb %ux%u\n",
-+			    fb->width, fb->height);
-+		return -EINVAL;
-+	}
-+	addr = drm_fb_dma_get_gem_addr(fb, ps, 0);
-+	dev_info(x->drm.dev, "DP ext check fb %ux%u addr %pad\n",
-+		 fb->width, fb->height, &addr);
-+	if ((u64)addr >> 32)
-+		return -EINVAL;
-+	return 0;
-+}
-+
 +static void x2100_dp_modeset_work(struct work_struct *w)
 +{
 +	struct x2100 *x = container_of(w, struct x2100, dp_modeset_work.work);
@@ -2857,87 +2809,188 @@ index 000000000..5ae03e923
 +		 ret, &x->dp_fb_phys);
 +}
 +
-+static void x2100_dp_enable(struct drm_simple_display_pipe *p,
-+			    struct drm_crtc_state *cs,
-+			    struct drm_plane_state *ps)
++static u32 x2100_dp_get_vblank_counter(struct drm_crtc *crtc)
 +{
-+	struct x2100 *x = container_of(p, struct x2100, pipe2);
++	struct x2100 *x = container_of(crtc, struct x2100, crtc2);
 +
-+	dev_info(x->drm.dev, "DP ext enable enter\n");
-+	/* Defer the multi-second train/modeset out of atomic
-+	 * commit context (hangs bisected 2026-12-09). */
-+	if (ps->fb) {
-+		x->dp_fb_phys = drm_fb_dma_get_gem_addr(ps->fb, ps, 0);
-+		/* Delay past MUIC VDM settling: combo PHY init racing
-+		 * pd_work hung the kernel (bisected via dmesg stream). */
-+		schedule_delayed_work(&x->dp_modeset_work,
-+				      msecs_to_jiffies(3000));
-+	}
-+	/* No vblank_get: fake-vblank pipe; events sent from update. */
-+	dev_info(x->drm.dev, "DP ext enable scheduled\n");
-+}
-+
-+static void x2100_dp_update(struct drm_simple_display_pipe *p,
-+			    struct drm_plane_state *old)
-+{
-+	struct x2100 *x = container_of(p, struct x2100, pipe2);
-+
-+	/* Do NOT send the vblank event here: drm_atomic_helper_fake_vblank
-+	 * delivers it; manual send double-frees (Oops:2116 in
-+	 * drm_send_event_helper from x2100_dp_update, bisected via pstore). */
-+	/* set_fb touches DPP2 MMIO: only safe after modeset work
-+	 * powered/programmed the block (update runs in the same
-+	 * commit as enable, delayed work fires seconds later). */
-+	if (x->dp_trained && p->plane.state->fb && t2s_dp_ext_set_fb)
-+		t2s_dp_ext_set_fb(drm_fb_dma_get_gem_addr(p->plane.state->fb,
-+							  p->plane.state, 0));
-+}
-+
-+static void x2100_dp_disable(struct drm_simple_display_pipe *p)
-+{
-+	struct x2100 *x = container_of(p, struct x2100, pipe2);
-+
-+	cancel_delayed_work_sync(&x->dp_modeset_work);
-+	if (x->dp_trained && t2s_dp_ext_blank)
-+		t2s_dp_ext_blank();
-+	x->dp_trained = false;
-+	dev_info(x->drm.dev, "DP ext disable\n");
++	return (u32)atomic64_read(&x->dp_vbl_count);
 +}
 +
 +static enum hrtimer_restart x2100_dp_vbl_timer(struct hrtimer *t)
 +{
 +	struct x2100 *x = container_of(t, struct x2100, dp_vbl_timer);
 +
-+	drm_crtc_handle_vblank(&x->pipe2.crtc);
++	atomic64_inc(&x->dp_vbl_count);
++	drm_crtc_handle_vblank(&x->crtc2);
 +	hrtimer_forward_now(t, ms_to_ktime(16));
 +	return HRTIMER_RESTART;
 +}
 +
-+static int x2100_dp_enable_vblank(struct drm_simple_display_pipe *p)
++static int x2100_dp_enable_vblank(struct drm_crtc *crtc)
 +{
-+	struct x2100 *x = container_of(p, struct x2100, pipe2);
++	struct x2100 *x = container_of(crtc, struct x2100, crtc2);
 +
 +	hrtimer_start(&x->dp_vbl_timer, ms_to_ktime(16),
 +		      HRTIMER_MODE_REL);
 +	return 0;
 +}
 +
-+static void x2100_dp_disable_vblank(struct drm_simple_display_pipe *p)
++static void x2100_dp_disable_vblank(struct drm_crtc *crtc)
 +{
-+	struct x2100 *x = container_of(p, struct x2100, pipe2);
++	struct x2100 *x = container_of(crtc, struct x2100, crtc2);
 +
 +	hrtimer_cancel(&x->dp_vbl_timer);
 +}
 +
-+static const struct drm_simple_display_pipe_funcs x2100_dp_pipe_funcs = {
-+	.check = x2100_dp_check,
-+	.enable = x2100_dp_enable,
-+	.disable = x2100_dp_disable,
-+	.update = x2100_dp_update,
++static int x2100_dp_crtc_atomic_check(struct drm_crtc *crtc,
++				      struct drm_atomic_commit *state)
++{
++	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
++
++	if (cs->enable) {
++		const struct drm_display_mode *m = &cs->mode;
++
++		if (m->hdisplay != 1920 || m->vdisplay != 1080 ||
++		    m->clock < 100000 || m->clock > 200000)
++			return -EINVAL;
++	}
++	return 0;
++}
++
++static void x2100_dp_crtc_atomic_enable(struct drm_crtc *crtc,
++					struct drm_atomic_commit *state)
++{
++	struct x2100 *x = container_of(crtc, struct x2100, crtc2);
++	struct drm_plane_state *ps = crtc->primary->state;
++
++	drm_crtc_vblank_on(crtc);
++	/* Hold a vblank ref while enabled: with offdelay>0 the core
++	 * only calls enable_vblank when refcount>0 at vblank_on,
++	 * otherwise our hrtimer never restarts after a disable
++	 * cycle and flip events stall forever. */
++	drm_crtc_vblank_get(crtc);
++	if (ps && ps->fb) {
++		x->dp_fb_phys = drm_fb_dma_get_gem_addr(ps->fb, ps, 0);
++		x->dp_trained = false;
++		/* Delay past MUIC VDM settling (workqueue context). */
++		schedule_delayed_work(&x->dp_modeset_work,
++				      msecs_to_jiffies(3000));
++	}
++	dev_info(x->drm.dev, "DP ext enable scheduled\n");
++}
++
++static void x2100_dp_crtc_atomic_disable(struct drm_crtc *crtc,
++					 struct drm_atomic_commit *state)
++{
++	struct x2100 *x = container_of(crtc, struct x2100, crtc2);
++
++	cancel_delayed_work_sync(&x->dp_modeset_work);
++	if (x->dp_trained && t2s_dp_ext_blank)
++		t2s_dp_ext_blank();
++	x->dp_trained = false;
++	drm_crtc_vblank_put(crtc);
++	drm_crtc_vblank_off(crtc);
++	dev_info(x->drm.dev, "DP ext disable\n");
++}
++
++static void x2100_dp_crtc_atomic_flush(struct drm_crtc *crtc,
++					 struct drm_atomic_commit *state)
++{
++	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
++	unsigned long flags;
++
++	if (!cs->event)
++		return;
++	spin_lock_irqsave(&crtc->dev->event_lock, flags);
++	drm_crtc_arm_vblank_event(crtc, cs->event);
++	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++	cs->event = NULL;
++}
++
++static const struct drm_crtc_helper_funcs x2100_dp_crtc_helper = {
++	.atomic_check = x2100_dp_crtc_atomic_check,
++	.atomic_enable = x2100_dp_crtc_atomic_enable,
++	.atomic_disable = x2100_dp_crtc_atomic_disable,
++	.atomic_flush = x2100_dp_crtc_atomic_flush,
++};
++
++static const struct drm_crtc_funcs x2100_dp_crtc_funcs = {
++	.reset = drm_atomic_helper_crtc_reset,
++	.destroy = drm_crtc_cleanup,
++	.set_config = drm_atomic_helper_set_config,
++	.page_flip = drm_atomic_helper_page_flip,
++	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
 +	.enable_vblank = x2100_dp_enable_vblank,
 +	.disable_vblank = x2100_dp_disable_vblank,
-+	.mode_valid = x2100_dp_mode_valid,
++	.get_vblank_counter = x2100_dp_get_vblank_counter,
 +};
++
++static int x2100_dp_plane_atomic_check(struct drm_plane *plane,
++				       struct drm_atomic_commit *state)
++{
++	struct drm_plane_state *ps = drm_atomic_get_new_plane_state(state, plane);
++	struct x2100 *x = container_of(plane->dev, struct x2100, drm);
++	struct drm_framebuffer *fb = ps->fb;
++	dma_addr_t addr;
++
++	if (!fb)
++		return 0;
++	if (fb->format->format != DRM_FORMAT_XRGB8888 ||
++	    fb->width != 1920 || fb->height != 1080)
++		return -EINVAL;
++	addr = drm_fb_dma_get_gem_addr(fb, ps, 0);
++	if ((u64)addr >> 32)
++		return -EINVAL;
++	dev_info(x->drm.dev, "DP ext check fb %ux%u addr %pad\n",
++		 fb->width, fb->height, &addr);
++	return 0;
++}
++
++static void x2100_dp_plane_atomic_update(struct drm_plane *plane,
++					 struct drm_atomic_commit *state)
++{
++	struct x2100 *x = container_of(plane->dev, struct x2100, drm);
++
++	/* set_fb touches DPP2 MMIO: only safe after modeset work
++	 * powered/programmed the block. */
++	if (x->dp_trained && plane->state->fb && t2s_dp_ext_set_fb)
++		t2s_dp_ext_set_fb(drm_fb_dma_get_gem_addr(plane->state->fb,
++							  plane->state, 0));
++}
++
++static void x2100_dp_plane_atomic_disable(struct drm_plane *plane,
++					  struct drm_atomic_commit *state)
++{
++}
++
++static const struct drm_plane_helper_funcs x2100_dp_plane_helper = {
++	.atomic_check = x2100_dp_plane_atomic_check,
++	.atomic_update = x2100_dp_plane_atomic_update,
++	.atomic_disable = x2100_dp_plane_atomic_disable,
++};
++
++static const struct drm_plane_funcs x2100_dp_plane_funcs = {
++	.update_plane = drm_atomic_helper_update_plane,
++	.disable_plane = drm_atomic_helper_disable_plane,
++	.destroy = drm_plane_cleanup,
++	.reset = drm_atomic_helper_plane_reset,
++	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
++};
++
++static void x2100_dp_enc_enable(struct drm_encoder *encoder) {}
++static void x2100_dp_enc_disable(struct drm_encoder *encoder) {}
++
++static const struct drm_encoder_helper_funcs x2100_dp_enc_helper = {
++	.enable = x2100_dp_enc_enable,
++	.disable = x2100_dp_enc_disable,
++};
++
++static const struct drm_encoder_funcs x2100_dp_enc_funcs = {
++	.destroy = drm_encoder_cleanup,
++};
++
 +
 +static int x2100_dp_get_modes(struct drm_connector *c)
 +{
@@ -3093,11 +3146,27 @@ index 000000000..5ae03e923
 +		return ret;
 +	drm_connector_helper_add(&x->conn2, &x2100_dp_conn_helper);
 +
-+	ret = drm_simple_display_pipe_init(&x->drm, &x->pipe2,
-+					   &x2100_dp_pipe_funcs,
-+					   x2100_formats,
-+					   ARRAY_SIZE(x2100_formats), NULL,
-+					   &x->conn2);
++	ret = drm_crtc_init_with_planes(&x->drm, &x->crtc2, &x->plane2, NULL,
++					&x2100_dp_crtc_funcs, NULL);
++	if (ret)
++		return ret;
++	drm_crtc_helper_add(&x->crtc2, &x2100_dp_crtc_helper);
++
++	ret = drm_universal_plane_init(&x->drm, &x->plane2, 1, &x2100_dp_plane_funcs,
++			     x2100_formats, ARRAY_SIZE(x2100_formats), NULL,
++			     DRM_PLANE_TYPE_PRIMARY, NULL);
++	if (ret)
++		return ret;
++	drm_plane_helper_add(&x->plane2, &x2100_dp_plane_helper);
++	x->plane2.possible_crtcs = drm_crtc_mask(&x->crtc2);
++
++	ret = drm_encoder_init(&x->drm, &x->enc2, &x2100_dp_enc_funcs,
++			       DRM_MODE_ENCODER_NONE, NULL);
++	if (ret)
++		return ret;
++	drm_encoder_helper_add(&x->enc2, &x2100_dp_enc_helper);
++	x->enc2.possible_crtcs = drm_crtc_mask(&x->crtc2);
++	ret = drm_connector_attach_encoder(&x->conn2, &x->enc2);
 +	if (ret)
 +		return ret;
 +
@@ -3359,10 +3428,10 @@ index 21ddf4502..053fe9f87 100644
  	.desc			= DRIVER_DESC,
 diff --git a/drivers/gpu/drm/t2s_dp_probe.c b/drivers/gpu/drm/t2s_dp_probe.c
 new file mode 100644
-index 000000000..8a1cbb683
+index 000000000..f912c90ed
 --- /dev/null
 +++ b/drivers/gpu/drm/t2s_dp_probe.c
-@@ -0,0 +1,3338 @@
+@@ -0,0 +1,3316 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * t2s DP-out probe (milestone 1 of DP bring-up, see docs/DP_OUT.md).
@@ -6072,6 +6141,8 @@ index 000000000..8a1cbb683
 +DEFINE_SHOW_ATTRIBUTE(t2s_dp_cmu);
 +
 +/* Full bring-up: combo PHY -> train -> route -> video config. */
++void t2s_dp_ext_hotplug(void);
++
 +static u8 t2s_dp_edid_cache[128];
 +static bool t2s_dp_edid_cached;
 +
@@ -6095,31 +6166,6 @@ index 000000000..8a1cbb683
 +	if (ret)
 +		return ret;
 +	dev_info(dp->dev, "video_start: trained\n");
-+	/* AUX is alive post-train: opportunistically cache EDID
-+	 * (get_modes-time reads fail -EIO without mux_on). */
-+	if (!t2s_dp_edid_cached) {
-+		u8 eb[128];
-+
-+		if (!t2s_dp_edid_read_block(dp, 0, eb)) {
-+			unsigned int sum = 0;
-+			int j;
-+
-+			for (j = 0; j < 128; j++)
-+				sum += eb[j];
-+			if ((sum & 0xff) == 0 &&
-+			    !memcmp(eb, "\x00\xff\xff\xff\xff\xff\xff\x00", 8)) {
-+				unsigned int s2 = 0;
-+
-+				eb[126] = 0;
-+				for (j = 0; j < 127; j++)
-+					s2 += eb[j];
-+				eb[127] = (u8)(-s2 & 0xff);
-+				memcpy(t2s_dp_edid_cache, eb, 128);
-+				t2s_dp_edid_cached = true;
-+				dev_info(dp->dev, "video_start: EDID cached\n");
-+			}
-+		}
-+	}
 +	t2s_dp_route_decon2_dp(dp);
 +	t2s_dp_video_config_1080p60(dp);
 +	/* LH channel power (vendor decon_reg_start: lh_p_ch_power(1)
@@ -6672,11 +6718,12 @@ index 000000000..8a1cbb683
 +
 +	if (!dp || !dp->dpp2)
 +		return;
-+	writel((u32)fb_phys, dp->dpp2 + 0x40);
-+	writel((u32)fb_phys, dp->dpp2 + 0x44);
++	/* Vendor per-flip: shadow BASE only + per-window SHD latch
++	 * (cur writes + ALL_WIN latch stall DPP2 refetch after
++	 * ~256-540 lines - bisected 2026-12-09). */
 +	writel((u32)fb_phys, dp->dpp2 + 0x440);
 +	writel((u32)fb_phys, dp->dpp2 + 0x444);
-+	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_ALL_WIN, D2_SHD_ALL_WIN);
++	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, BIT(0), BIT(0));
 +}
 +EXPORT_SYMBOL_GPL(t2s_dp_ext_set_fb);
 +

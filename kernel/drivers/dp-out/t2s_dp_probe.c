@@ -2707,6 +2707,8 @@ static int t2s_dp_cmu_show(struct seq_file *m, void *v)
 DEFINE_SHOW_ATTRIBUTE(t2s_dp_cmu);
 
 /* Full bring-up: combo PHY -> train -> route -> video config. */
+void t2s_dp_ext_hotplug(void);
+
 static u8 t2s_dp_edid_cache[128];
 static bool t2s_dp_edid_cached;
 
@@ -2730,31 +2732,6 @@ static int t2s_dp_video_start(struct t2s_dp *dp, phys_addr_t fb_override)
 	if (ret)
 		return ret;
 	dev_info(dp->dev, "video_start: trained\n");
-	/* AUX is alive post-train: opportunistically cache EDID
-	 * (get_modes-time reads fail -EIO without mux_on). */
-	if (!t2s_dp_edid_cached) {
-		u8 eb[128];
-
-		if (!t2s_dp_edid_read_block(dp, 0, eb)) {
-			unsigned int sum = 0;
-			int j;
-
-			for (j = 0; j < 128; j++)
-				sum += eb[j];
-			if ((sum & 0xff) == 0 &&
-			    !memcmp(eb, "\x00\xff\xff\xff\xff\xff\xff\x00", 8)) {
-				unsigned int s2 = 0;
-
-				eb[126] = 0;
-				for (j = 0; j < 127; j++)
-					s2 += eb[j];
-				eb[127] = (u8)(-s2 & 0xff);
-				memcpy(t2s_dp_edid_cache, eb, 128);
-				t2s_dp_edid_cached = true;
-				dev_info(dp->dev, "video_start: EDID cached\n");
-			}
-		}
-	}
 	t2s_dp_route_decon2_dp(dp);
 	t2s_dp_video_config_1080p60(dp);
 	/* LH channel power (vendor decon_reg_start: lh_p_ch_power(1)
@@ -3307,11 +3284,12 @@ void t2s_dp_ext_set_fb(phys_addr_t fb_phys)
 
 	if (!dp || !dp->dpp2)
 		return;
-	writel((u32)fb_phys, dp->dpp2 + 0x40);
-	writel((u32)fb_phys, dp->dpp2 + 0x44);
+	/* Vendor per-flip: shadow BASE only + per-window SHD latch
+	 * (cur writes + ALL_WIN latch stall DPP2 refetch after
+	 * ~256-540 lines - bisected 2026-12-09). */
 	writel((u32)fb_phys, dp->dpp2 + 0x440);
 	writel((u32)fb_phys, dp->dpp2 + 0x444);
-	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, D2_SHD_ALL_WIN, D2_SHD_ALL_WIN);
+	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, BIT(0), BIT(0));
 }
 EXPORT_SYMBOL_GPL(t2s_dp_ext_set_fb);
 
