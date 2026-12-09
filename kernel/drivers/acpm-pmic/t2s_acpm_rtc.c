@@ -6,6 +6,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/rtc.h>
+#include <linux/thermal.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 
 #define T2S_CH       2
@@ -218,6 +219,44 @@ static ssize_t t2s_tmu_read(struct file *f, char __user *ubuf, size_t len, loff_
 static const struct file_operations t2s_tmu_fops = {
 	.owner = THIS_MODULE, .read = t2s_tmu_read, .open = simple_open };
 
+/* Thermal zones over ACPM TMU (channel 9), mirroring t2s-tmu dump. */
+static int t2s_tz_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	int id = (int)(uintptr_t)thermal_zone_device_priv(tz);
+	int t = 0, ret;
+
+	mutex_lock(&t2s_dvfs_lock);
+	ret = t2s_tmu_acpm->ops->tmu.read_temp(t2s_tmu_acpm, 9, id, &t);
+	mutex_unlock(&t2s_dvfs_lock);
+	if (ret)
+		return ret;
+	*temp = t * 1000;
+	return 0;
+}
+
+static const struct thermal_zone_device_ops t2s_tz_ops = {
+	.get_temp = t2s_tz_get_temp,
+};
+
+static void t2s_tz_register(void)
+{
+	static const char *const names[8] = {
+		"big", "mid", "little", "g3d", "isp", "npu", "cp", "tz7"
+	};
+	int i;
+
+	for (i = 0; i < 7; i++) {
+		struct thermal_zone_device *tz;
+
+		tz = thermal_tripless_zone_device_register(names[i],
+						  (void *)(uintptr_t)i,
+						  &t2s_tz_ops, NULL);
+		if (IS_ERR(tz))
+			pr_err("t2s-tmu: zone %s register failed %ld\n",
+			       names[i], PTR_ERR(tz));
+	}
+}
+
 static void t2s_tmu_dbg_init(struct acpm_handle *acpm)
 {
 	char buf[400];
@@ -225,6 +264,7 @@ static void t2s_tmu_dbg_init(struct acpm_handle *acpm)
 	struct dentry *d = debugfs_create_dir("t2s-tmu", NULL);
 
 	t2s_tmu_acpm = acpm;
+	t2s_tz_register();
 	debugfs_create_file("temp", 0444, d, NULL, &t2s_tmu_fops);
 	t2s_tmu_dump(buf, sizeof(buf));
 	for (p = buf; (e = strchr(p, '\n')); p = e + 1) {

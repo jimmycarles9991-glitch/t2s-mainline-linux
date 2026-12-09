@@ -1,0 +1,2 @@
+# Thermal core + zones (ACPM TMU in t2s_acpm_rtc.c)
+CONFIG_THERMAL=y

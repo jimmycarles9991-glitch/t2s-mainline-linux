@@ -49,7 +49,7 @@ Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing r
 | Bluetooth (BCM4375) | working | BT over UART (`hci_bcm`), see `kernel/config/t2s-bt.fragment`; **audio-out works glitch-free** via PipeWire A2DP (bypasses the ABOX DSP) — the HOST_WAKE_BT line (gpa2-3) is wired like stock, which fixed periodic A2DP stutter |
 | Charging (USB-PD) | working | MAX77705 charger + max17042 fuel gauge (`CONFIG_CHARGER_MAX77705=y` in `kernel/config/t2s-v21.fragment`), AICL input-current adaptation — 17W PD charging observed |
 | Suspend/resume | working | power button suspends via logind (`HandlePowerKey=suspend`), wakes on press |
-| Thermal | working | Exynos TMU thermal sensors/zones |
+| Thermal | working | ACPM TMU zones (big/mid/little/g3d/isp/npu/cp) registered as thermal zones in the ACPM RTC driver (`t2s_acpm_rtc.c`), temps in °C×1000 under `/sys/class/thermal` |
 | Haptics | working | CS40L2X haptics driver + firmware (packed in the initramfs) |
 | Gyroscope / sensors | in progress | sensorhub MCU (BCM47755) is powered via the S2MPS23 LDO25 (`vdd_mcu_1p8`) regulator and gyro/accel/light IIO channels exist, but the BBD application patch download isn't implemented yet, so samples don't flow |
 | DisplayPort-out (USB-C Alt Mode) | in progress | PD contract + DP alt-mode entry via MAX77705 MUIC, combo-PHY bring-up and HBR2 link training work; DECON2 test-pattern output reaches the monitor but is crushed to a thin line (DMA/underrun under investigation). DisplayLink dongles work today via the UDL driver over USB host. `vidtest` via debugfs tends to kill Wi-Fi seconds later (workaround: detached trigger + reboot) |

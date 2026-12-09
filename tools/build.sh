@@ -415,6 +415,7 @@ scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-gyro.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v88.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dp.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-nfc.fragment
+scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-thermal.fragment
 # cpufreq as MODULE (z3s pattern): built-in registration hung boot at
 # 0.4s across three attempts; load .ko from systemd instead.
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
