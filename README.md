@@ -26,9 +26,17 @@ tree and dumps used while developing.
 
 <p align="center"><em>Click to enlarge. Left: fastfetch + GNOME Resources. Right: Displays — 60/120 Hz switching. Full-resolution originals are in <code>docs/screenshots/</code>.</em></p>
 
+<p align="center">
+  <a href="docs/screenshots/dp-out-settings.jpg">
+    <img src="docs/screenshots/dp-out-settings.jpg" width="720" alt="GNOME Settings (Displays) maximized on an external DisplayPort monitor (Unknown Display, 1920x1080).">
+  </a>
+</p>
+
+<p align="center"><em>DisplayPort-out working: GNOME Settings on the external monitor (see the DP-out row below).</em></p>
+
 ## Download
 
-Latest release: **[v123](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v123)** — `bootlinux.img` + checksum.
+Latest release: **[v124](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v124)** — `bootlinux.img` + checksum.
 Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing rootfs installs keep their userspace config.
 
 ## What works
