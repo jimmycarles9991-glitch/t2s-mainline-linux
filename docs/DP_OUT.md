@@ -388,3 +388,13 @@ stock DT `reference/stock-device-tree/live.dts`.
 - Train EQ intermittently stuck at 0x11 (CR done, no EQ) after
   many replugs/power cycles - likely sink/cable state; power
   cycle monitor + replug (flip orientation) recovers.
+
+## 2026-12-09 (live flips work; lag + primary-toggle hang)
+
+- Manual CRTC: flip events deliver (arm in atomic_flush),
+  mutter flips live (~15-20fps on window drag = CPU software
+  rendering of dumb buffers, not kernel pacing).
+- Toggling Primary Display to DP-1 in Settings hangs the
+  kernel (disable-cycle commit wedge, no stack captured -
+  read pstore console IMMEDIATELY after hang-reboot next time).
+  Workaround: leave Built-in as primary (default Join works).
