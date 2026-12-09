@@ -35,6 +35,8 @@
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/platform_device.h>
+#include <linux/iommu.h>
+#include <linux/of_address.h>
 #include <linux/seq_file.h>
 
 struct t2s_dp {
@@ -55,6 +57,7 @@ struct t2s_dp {
 	bool fb_full;
 	void *test_fb;
 	dma_addr_t test_fb_phys;
+	phys_addr_t test_fb_dma_phys;	/* phys for DPP2 BASE (no SysMMU) */
 	struct page *test_pg;
 	struct clk *aclk;
 	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
@@ -1505,7 +1508,7 @@ static const struct { u16 off; u32 val; } t2s_android_decon2[] = {
 static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 	{ 0x000, 0x40000004 },
 	{ 0x004, 0x00001001 },
-	{ 0x008, 0xff400102 },
+	{ 0x008, 0xff400100 },	/* AFBC_EN=0: raw fb (Android HWC fb is AFBC) */
 	{ 0x010, 0x04400780 },
 	{ 0x018, 0x04380780 },
 	{ 0x070, 0x00143bb1 },
@@ -1517,7 +1520,7 @@ static const struct { u16 off; u32 val; } t2s_android_dpp2_ch0[] = {
 	{ 0x200, 0x00000001 },
 	{ 0x204, 0x00000001 },
 	{ 0x400, 0x40000000 },
-	{ 0x408, 0xff400102 },
+	{ 0x408, 0xff400100 },
 	{ 0x410, 0x04400780 },
 	{ 0x418, 0x04380780 },
 	{ 0x470, 0x00143bb1 },
@@ -1976,6 +1979,13 @@ static const struct { u16 off; u32 val; } t2s_dpp1_reg2_template[] = {
 	{ 0x994, 0x01e03c04 },
 	{ 0x998, 0x00007804 },
 };
+/* DP mode: 1080p60 (720p experiment 2026-12-09 gave pure black; BIST
+ * at 720p timing worked, isolating fault to DECON2/DPP2 delivery). */
+#define T2S_DP_W	1920
+#define T2S_DP_H	1080
+#define T2S_DP_SIZE_VAL	((T2S_DP_H << 16) | T2S_DP_W)
+#define T2S_DP_ENDPOS_VAL	(((T2S_DP_H - 1) << 16) | (T2S_DP_W - 1))
+
 static void t2s_dp_vidcfg_p0(struct t2s_dp *dp)
 {
 	/* SST1_VIDEO_CONTROL: VESA range(0), 8bpc(1), RGB.
@@ -1986,16 +1996,19 @@ static void t2s_dp_vidcfg_p0(struct t2s_dp *dp)
 	writel(1125, dp->ctrl + 0x5418);	/* V total */
 	writel(88, dp->ctrl + 0x541c);		/* H front porch */
 	writel(148, dp->ctrl + 0x5420);		/* H back porch */
-	writel(1920, dp->ctrl + 0x5424);	/* H active */
+	writel(T2S_DP_W, dp->ctrl + 0x5424);	/* H active */
 	writel(4, dp->ctrl + 0x5428);		/* V front porch */
 	writel(36, dp->ctrl + 0x542c);		/* V back porch */
-	writel(1080, dp->ctrl + 0x5430);	/* V active */
+	writel(T2S_DP_H, dp->ctrl + 0x5430);	/* V active */
 }
 
 static void t2s_dp_vidcfg_p1(struct t2s_dp *dp)
 {
 	u32 ls_clk = t2s_dp_ls_clk(dp);
-	u32 stream_clk = 148500;	/* 1080p60, kHz (vendor /1000) */
+	u32 stream_clk = 148142;	/* matched to DECON2 VCLK (measured
+				 * 59.8552fps@2200x1125, 60s window):
+				 * bootloader CMU rate is -0.24% off 148.5MHz,
+				 * causing DPIF FIFO underflow/thin line. */
 
 	writel(stream_clk >> 2, dp->ctrl + 0x5044);
 	writel(ls_clk, dp->ctrl + 0x5048);
@@ -2007,7 +2020,7 @@ static void t2s_dp_vidcfg_p1(struct t2s_dp *dp)
 static void t2s_dp_vidcfg_p2(struct t2s_dp *dp)
 {
 	u32 ls_clk = t2s_dp_ls_clk(dp);
-	u32 stream_clk = 148500;
+	u32 stream_clk = 148142;
 	u64 tu_off, tu_on;
 	u32 int_off, frac_off, int_on, frac_on, thr;
 
@@ -2140,27 +2153,18 @@ static void t2s_dp_qch_enable(void __iomem *cmu, const u16 *offs, int n,
 static void t2s_dp_fill_pattern(struct t2s_dp *dp)
 {
 	u32 *fb = dp->test_fb;
-	u32 w = dp->fb_full ? 1920 : 1280;
-	u32 h = dp->fb_full ? 1080 : 720;
+	u32 w = T2S_DP_W;
+	u32 h = T2S_DP_H;
 	u32 x, y;
 
-	/* Horizontal bands keyed by row (108 rows/band, 10 bands):
-	 * identifies which fb rows are visible where on the monitor. */
-	{
-		static const u32 bands[] = {
-			0xffffffff, 0xffff0000, 0xff00ff00, 0xff0000ff,
-			0xffff00ff, 0xff00ffff, 0xffffff00, 0xffff8000,
-			0xff8000ff, 0xff008080,
-		};
-		u32 band_h = h / 10;
+	/* Diagnostic halves: top half red, bottom half blue
+	 * (raw ABGR8888). Line color on monitor identifies which
+	 * fb region (if any) is delivered. */
+	for (y = 0; y < h; y++) {
+		u32 v = (y < h / 2) ? 0xff0000ff : 0xffff0000;
 
-		for (y = 0; y < h; y++) {
-			u32 v = bands[y / band_h > 9 ? 9 : y / band_h];
-
-			/* left white bar as x reference */
-			for (x = 0; x < w; x++)
-				fb[y * w + x] = (x < 16) ? 0xffffffff : v;
-		}
+		for (x = 0; x < w; x++)
+			fb[y * w + x] = v;
 	}
 }
 
@@ -2172,7 +2176,7 @@ static void t2s_dp_fill_pattern(struct t2s_dp *dp)
 static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 {
 	unsigned int i;
-	u32 size_val = (1080 << 16) | 1920;
+	u32 size_val = T2S_DP_SIZE_VAL;
 	u32 g, shd;
 	int ret;
 	/* QCH_CON offsets, vendor cmucal-sfr.c:
@@ -2187,9 +2191,35 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 	if (!dp->decon2 || !dp->dpp2)
 		return -ENODEV;
 	if (!dp->test_fb) {
-		/* Coherent DMA memory: raw alloc_contig_pages pages are
-		 * WB-cached; DPP2 DMA reads stale DRAM (fb pattern writes
-		 * never reach the monitor - measured 2026-12-08). */
+		/* DPP2 DMA has no iommus in vendor DT: BASEADDR is a
+		 * physical address in the display carveout (Android fb
+		 * at 0xfc200000). dma_alloc_coherent here returns a
+		 * SysMMU IOVA + system-RAM pages (pool bypassed under
+		 * IOMMU ops; iommu_iova_to_phys also unreliable on
+		 * exynos-iommu) - both wrong for DPP2. Map the
+		 * fb_scanout carveout from DT directly. */
+		struct device_node *rmem_np;
+		struct resource res;
+
+		rmem_np = of_parse_phandle(dp->dev->of_node,
+					   "memory-region", 0);
+		if (rmem_np && !of_address_to_resource(rmem_np, 0, &res) &&
+		    resource_size(&res) >= 0x2000000 + 2048 * PAGE_SIZE) {
+			/* +32MB offset: carveout base is the live panel
+			 * scanout fb (GNOME repaints over it) - keep the
+			 * DPP test fb clear of it. */
+			dp->test_fb = ioremap(res.start + 0x2000000,
+					      2048 * PAGE_SIZE);
+			if (dp->test_fb) {
+				dp->test_fb_dma_phys = res.start + 0x2000000;
+				dp->test_fb_phys = res.start + 0x2000000;
+				dp->fb_full = true;
+				t2s_dp_fill_pattern(dp);
+				goto fb_ready;
+			}
+		}
+		of_node_put(rmem_np);
+		/* Fallback: coherent DMA memory. */
 		dp->test_fb = dma_alloc_coherent(dp->dev, 2048 * PAGE_SIZE,
 						 &dp->test_fb_phys,
 						 GFP_KERNEL);
@@ -2219,8 +2249,15 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp)
 		t2s_dp_fill_pattern(dp);
 	}
 fb_ready:
-	dev_info(dp->dev, "decon2 setup fb phys=%pad full=%d\n",
-		 &dp->test_fb_phys, dp->fb_full);
+	/* DPP2 DMA has no iommus in vendor DT (dpp@0x19CB2000): its
+	 * BASEADDR is a physical address in the display carveout
+	 * (Android 0xfc200000), NOT the SysMMU IOVA (0xff800000).
+	 * Programming the IOVA made DPP2 read garbage RAM -> thin
+	 * mumble line. Use the pool's physical address. */
+	if (!dp->test_fb_dma_phys)
+		dp->test_fb_dma_phys = dp->test_fb_phys;
+	dev_info(dp->dev, "decon2 setup fb iova=%pad phys=%pad full=%d\n",
+		 &dp->test_fb_phys, &dp->test_fb_dma_phys, dp->fb_full);
 	dev_info(dp->dev, "decon2 entry GLOBAL=0x%x SHD=0x%x FRAME=%u\n",
 		 readl(dp->decon2 + D2_GLOBAL_CON),
 		 readl(dp->decon2 + D2_SHD_REQ),
@@ -2290,12 +2327,15 @@ fb_ready:
 	 * Includes EWR_CON=1 (0x300), SRAM_EN=0x111 (0x210), DATA_PATH
 	 * (0x200), blender (0x220), OF_SIZE (0x290), OF_TH (0x29c). */
 	for (i = 0; i < ARRAY_SIZE(t2s_android_decon2); i++) {
+		u32 v = t2s_android_decon2[i].val;
+
 		if (t2s_android_decon2[i].off == D2_GLOBAL_CON ||
 		    t2s_android_decon2[i].off == D2_SHD_REQ ||
 		    t2s_android_decon2[i].off == 0x004) /* FRAME_COUNT ro */
 			continue;
-		writel(t2s_android_decon2[i].val,
-		       dp->decon2 + t2s_android_decon2[i].off);
+		if (v == 0x04380780)
+			v = size_val;
+		writel(v, dp->decon2 + t2s_android_decon2[i].off);
 	}
 	/* Video mode (bit8=0), 8bpc (bit20=0), DECON held off. */
 	t2s_dp_decon2_rmw(dp, D2_GLOBAL_CON,
@@ -2310,17 +2350,23 @@ fb_ready:
 
 	/* DPP config (vendor dpp_reg_configure_params for IDMA/DPP):
 	 * Android-verbatim DPP2 ch0 regs; baseaddrs substituted. */
-	for (i = 0; i < ARRAY_SIZE(t2s_android_dpp2_ch0); i++)
-		writel(t2s_android_dpp2_ch0[i].val,
-		       dp->dpp2 + t2s_android_dpp2_ch0[i].off);
-	if (!dp->fb_full) {
-		writel((720 << 16) | 1280, dp->dpp2 + 0x10);
-		writel((720 << 16) | 1280, dp->dpp2 + 0x410);
+	for (i = 0; i < ARRAY_SIZE(t2s_android_dpp2_ch0); i++) {
+		u32 v = t2s_android_dpp2_ch0[i].val;
+
+		/* SRC height is 1088 in Android (0x04400780), DST 1080
+		 * (0x04380780); patch only DST-value entries. */
+		if (v == 0x04380780)
+			v = size_val;
+		writel(v, dp->dpp2 + t2s_android_dpp2_ch0[i].off);
 	}
-	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x40);
-	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x44);
-	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x440);
-	writel((u32)dp->test_fb_phys, dp->dpp2 + 0x444);
+	if (!dp->fb_full) {
+		writel(size_val, dp->dpp2 + 0x10);
+		writel(size_val, dp->dpp2 + 0x410);
+	}
+	writel((u32)dp->test_fb_dma_phys, dp->dpp2 + 0x40);
+	writel((u32)dp->test_fb_dma_phys, dp->dpp2 + 0x44);
+	writel((u32)dp->test_fb_dma_phys, dp->dpp2 + 0x440);
+	writel((u32)dp->test_fb_dma_phys, dp->dpp2 + 0x444);
 	/* DPP2 COM window: Android DeX live state has only 10 nonzero
 	 * regs (scaler bypassed - DPP2 attr 0x50005 has no SCALE bit).
 	 * Write exactly those (archived dump 2026-12-08). */
@@ -2351,11 +2397,18 @@ fb_ready:
 	/* Window control: slot0 verbatim from Android (active DP
 	 * window, full-frame endpos). Other slots left as-is. */
 	if (dp->winregs) {
-		for (i = 0; i < ARRAY_SIZE(t2s_android_win_slot0); i++)
-			writel(t2s_android_win_slot0[i].val,
-			       dp->winregs + t2s_android_win_slot0[i].off);
+		for (i = 0; i < ARRAY_SIZE(t2s_android_win_slot0); i++) {
+			u32 v = t2s_android_win_slot0[i].val;
+
+			if (v == 0x0437077f)
+				v = T2S_DP_ENDPOS_VAL;
+			writel(v, dp->winregs + t2s_android_win_slot0[i].off);
+		}
 	}
-	/* Wincon: struct0 on (0x21), struct1 off (0x70) - live-verified. */
+	/* Wincon: struct0 on (0x21), struct1 off (0x70).
+	 * Android DeX has struct1=0x71, but enabling it here stalls
+	 * DECON2 framing (FRAME=1, DPP2 IDMA_DEADLOCK) because ch7 has
+	 * no DPP DMA data configured - bisected 2026-12-09. */
 	if (dp->wincon2) {
 		writel(0x21, dp->wincon2 + 0x0);
 		writel(0x21, dp->wincon2 + 0x800);
@@ -2556,6 +2609,97 @@ static int t2s_dp_vidstate_show(struct seq_file *m, void *v)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(t2s_dp_vidstate);
+
+/* Register dump for diff vs Android DeX capture. Only ranges the
+ * driver already accesses in vidtest (proven safe); DPIF2 narrowed
+ * to 0x40 B around the proven DPIF_SEL offset 0xc000. */
+static void t2s_dp_dump_range(struct seq_file *m, const char *name,
+			      void __iomem *base, unsigned int len)
+{
+	unsigned int off;
+
+	if (!base)
+		return;
+	seq_printf(m, "== %s len=0x%x ==\n", name, len);
+	for (off = 0; off + 4 <= len; off += 4) {
+		u32 v = readl(base + off);
+
+		if (v)
+			seq_printf(m, "+0x%04x = 0x%08x\n", off, v);
+	}
+}
+
+static int t2s_dp_regdump_show(struct seq_file *m, void *v)
+{
+	struct t2s_dp *dp = m->private;
+
+	t2s_dp_dump_range(m, "DECON2", dp->decon2, 0x1000);
+	t2s_dp_dump_range(m, "DPP2_DMA", dp->dpp2, 0x1000);
+	t2s_dp_dump_range(m, "DPP2_REGS", dp->dpp2_reg2, 0x1000);
+	t2s_dp_dump_range(m, "WINCON2", dp->wincon2, 0x2000);
+	t2s_dp_dump_range(m, "WINREGS", dp->winregs, 0x2000);
+	if (dp->decon_sub)
+		t2s_dp_dump_range(m, "DPIF2", dp->decon_sub + 0xc000, 0x40);
+	if (dp->ctrl)
+		t2s_dp_dump_range(m, "DP_SST1", dp->ctrl + 0x5000, 0x600);
+	/* Working internal-panel path (DECON0/DPP1) for diff vs DECON2. */
+	{
+		static const struct { const char *name; phys_addr_t base; unsigned int len; } extra[] = {
+			{ "DECON0", 0x19f00000, 0x1000 },
+			{ "DPP1_DMA", 0x19cb1000, 0x1000 },
+			{ "DPP1_REGS", 0x19cd1000, 0x1000 },
+			{ "WINCON0", 0x19f30000, 0x2000 },
+		};
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(extra); i++) {
+			void __iomem *b = ioremap(extra[i].base, extra[i].len);
+
+			t2s_dp_dump_range(m, extra[i].name, b, extra[i].len);
+			if (b)
+				iounmap(b);
+		}
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(t2s_dp_regdump);
+
+/* CMU PLL/mux/divider readback for DECON2 VCLK rate analysis.
+ * Single known offsets only (cmucal-sfr.c), read after vidtest
+ * when DPUF0/DPUB are powered. No sweeps. */
+static void t2s_dp_cmu_show_range(struct seq_file *m, const char *name,
+				  phys_addr_t base, unsigned int len,
+				  const unsigned int *offs, int n)
+{
+	void __iomem *b = ioremap(base, len);
+	int i;
+
+	if (!b) {
+		seq_printf(m, "%s ioremap failed\n", name);
+		return;
+	}
+	for (i = 0; i < n; i++)
+		seq_printf(m, "%s+0x%x = 0x%08x\n", name, offs[i],
+			   readl(b + offs[i]));
+	iounmap(b);
+}
+
+static int t2s_dp_cmu_show(struct seq_file *m, void *v)
+{
+	static const unsigned int dpuf0_offs[] = { 0x600, 0x604, 0x1800 };
+	static const unsigned int dpub_offs[] = { 0x600, 0x604 };
+	static const unsigned int top_offs[] = { 0x1060, 0x18e8, 0x18ec,
+						 0x10b4, 0x1938, 0x193c };
+
+	t2s_dp_cmu_show_range(m, "CMU_DPUF0", 0x19c00000, 0x2000,
+			      dpuf0_offs, ARRAY_SIZE(dpuf0_offs));
+	t2s_dp_cmu_show_range(m, "CMU_DPUB", 0x19e00000, 0x1000,
+			      dpub_offs, ARRAY_SIZE(dpub_offs));
+	t2s_dp_cmu_show_range(m, "CMU_TOP", 0x1a330000, 0x2000,
+			      top_offs, ARRAY_SIZE(top_offs));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(t2s_dp_cmu);
 
 /* Full bring-up: combo PHY -> train -> route -> video config. */
 static ssize_t t2s_dp_vidtest_write(struct file *f, const char __user *ubuf,
@@ -3004,6 +3148,10 @@ static int t2s_dp_probe(struct platform_device *pdev)
 				    &t2s_dp_combo_step_fops);
 		debugfs_create_file("vidtest", 0200, dp->dbg, dp,
 				    &t2s_dp_vidtest_fops);
+		debugfs_create_file("cmu", 0444, dp->dbg, dp,
+				    &t2s_dp_cmu_fops);
+		debugfs_create_file("regdump", 0444, dp->dbg, dp,
+				    &t2s_dp_regdump_fops);
 		debugfs_create_file("vidstate", 0444, dp->dbg, dp,
 				    &t2s_dp_vidstate_fops);
 		debugfs_create_file("decon2", 0200, dp->dbg, dp,
