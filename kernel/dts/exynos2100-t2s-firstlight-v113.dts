@@ -1161,6 +1161,13 @@ tsp_attn_irq: tsp-attn-irq {
 			samsung,pin-pud = <1>;
 		};
 
+		/* NFC (stock nfc_i2c_bus / nfc_en groups; irq gpa1-2 EINT) */
+		nfc_irq: nfc-irq {
+			samsung,pins = "gpa1-2";
+			samsung,pin-function = <0xf>;
+			samsung,pin-pud = <1>;
+		};
+
 		key_volup: key-volup-pins {
 			samsung,pins = "gpa0-3";
 			samsung,pin-function = <0>;	/* input; stock used 0xf = EINT */
@@ -1345,6 +1352,24 @@ tsp_attn_irq: tsp-attn-irq {
 		hsi2c1_bus: hsi2c1-bus-pins {
 			samsung,pins = "gpp0-2", "gpp0-3";
 			samsung,pin-function = <3>;
+			samsung,pin-pud = <0>;
+		};
+
+		nfc_i2c_bus: nfc-i2c-bus {
+			samsung,pins = "gpp3-0", "gpp3-1";
+			samsung,pin-function = <2>;
+			samsung,pin-pud = <0>;
+		};
+
+		nfc_en: nfc-en {
+			samsung,pins = "gpg0-1";
+			samsung,pin-function = <1>;
+			samsung,pin-pud = <0>;
+		};
+
+		nfc_firm: nfc-firm {
+			samsung,pins = "gpp13-1";
+			samsung,pin-function = <1>;
 			samsung,pin-pud = <0>;
 		};
 
@@ -1600,6 +1625,20 @@ tsp_attn_irq: tsp-attn-irq {
 			regulator-ramp-delay = <12000>;
 			regulator-boot-on;
 		};
+
+		/* S2MPS23 LDO26 = NFC pvdd 1.8 V (stock nfc_pvdd-supply). */
+		nfc_pvdd: nfc-pvdd {
+			compatible = "t2s,s2mps23-ldo26";
+			acpm-channel = <2>;
+			pmic-type = <1>;
+			pmic-chan = <0>;
+			regulator-name = "nfc_pvdd";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-ramp-delay = <12000>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
 	};
 
         /* v19: peric0 sysreg. USI SW_CONF for hsi2c8 is at +0x24 ([LIVE] samsung,usi-offset in the stock DT). */
@@ -1640,6 +1679,44 @@ tsp_attn_irq: tsp-attn-irq {
                         status = "okay";
                 };
         };
+
+	/* NFC bus: hsi2c@105b0000 (stock pn547@2b, usi-offset 0x1c, SPI 522). */
+	usi_peri_i2c_nfc: usi@105b00c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x105b00c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peri 0x1c>;
+		samsung,mode = <USI_V2_I2C>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "pclk", "ipclk";
+		status = "okay";
+
+		hsi2c_nfc: i2c@105b0000 {
+			compatible = "samsung,exynosautov9-hsi2c";
+			reg = <0x0 0x105b0000 0x0 0xc0>;
+			interrupts = <GIC_SPI 522 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+			clock-names = "hsi2c", "hsi2c_pclk";
+			clock-frequency = <400000>;
+			pinctrl-0 = <&nfc_i2c_bus>;
+			pinctrl-names = "default";
+			status = "okay";
+
+			pn544: pn547@2b {
+				compatible = "nxp,nxp-nci-i2c";
+				reg = <0x2b>;
+				interrupts-extended = <&gpa1 2 IRQ_TYPE_EDGE_RISING 0>;
+				enable-gpios = <&gpg0 1 GPIO_ACTIVE_HIGH>;
+				firmware-gpios = <&gpp13 1 GPIO_ACTIVE_HIGH>;
+				pinctrl-0 = <&nfc_en &nfc_irq &nfc_firm>;
+				pinctrl-names = "default";
+			};
+		};
+	};
 
 	/* v25: hsi2c_0 @10550000, CS40L25A haptics at 0x40. Stock: usi-offset 0x04, GIC SPI 516. */
 	usi_peri_i2c0: usi@105500c0 {
@@ -3011,6 +3088,7 @@ sound {
 /* v27: s2mpu subsystem list for exynos-s2mpu.c (order = hypervisor index, copied from live.dts; AUD = 4) */
 / {
 	s2mpu-subsys {
+		samsung,pmu-syscon = <&pmu_system_controller>;
 		t2s,open-subsys = "PCIE_GEN2";
 		/* v111: AUD subsystem windows for the ABOX DSP (see exynos-s2mpu.c).
 		 * SFRs, SRAM, timer, sysmmu, mailbox_apm, rmem, slog. */

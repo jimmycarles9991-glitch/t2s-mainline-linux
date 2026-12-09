@@ -36,6 +36,7 @@ struct t2s_ldo25 {
 	unsigned int acpm_chan;
 	u32 pmic_type;
 	u32 pmic_chan;
+	u8 ctrl_reg;
 };
 
 static int t2s_ldo25_update_bits(struct t2s_ldo25 *l, u8 mask, u8 val)
@@ -45,12 +46,12 @@ static int t2s_ldo25_update_bits(struct t2s_ldo25 *l, u8 mask, u8 val)
 	int ret;
 
 	ret = o->read_reg(l->acpm, l->acpm_chan, l->pmic_type,
-			  S2MPS23_REG_L25CTRL, l->pmic_chan, &v);
+			  l->ctrl_reg, l->pmic_chan, &v);
 	if (ret)
 		return ret;
 
 	return o->write_reg(l->acpm, l->acpm_chan, l->pmic_type,
-			    S2MPS23_REG_L25CTRL, l->pmic_chan,
+			    l->ctrl_reg, l->pmic_chan,
 			    (v & ~mask) | (val & mask));
 }
 
@@ -76,7 +77,7 @@ static int t2s_ldo25_is_enabled(struct regulator_dev *rdev)
 	int ret;
 
 	ret = o->read_reg(l->acpm, l->acpm_chan, l->pmic_type,
-			  S2MPS23_REG_L25CTRL, l->pmic_chan, &v);
+			  l->ctrl_reg, l->pmic_chan, &v);
 	if (ret)
 		return ret;
 	return (v & LDO25_ENABLE_MASK) == LDO25_ENABLE_MASK;
@@ -98,7 +99,7 @@ static int t2s_ldo25_get_voltage_sel(struct regulator_dev *rdev)
 	int ret;
 
 	ret = o->read_reg(l->acpm, l->acpm_chan, l->pmic_type,
-			  S2MPS23_REG_L25CTRL, l->pmic_chan, &v);
+			  l->ctrl_reg, l->pmic_chan, &v);
 	if (ret)
 		return ret;
 	return v & LDO25_VSEL_MASK;
@@ -111,6 +112,18 @@ static const struct regulator_ops t2s_ldo25_ops = {
 	.is_enabled = t2s_ldo25_is_enabled,
 	.set_voltage_sel = t2s_ldo25_set_voltage_sel,
 	.get_voltage_sel = t2s_ldo25_get_voltage_sel,
+};
+
+static const struct regulator_desc t2s_ldo26_desc = {
+	.name = "nfc_pvdd",
+	.of_match = "nfc-pvdd",
+	.ops = &t2s_ldo25_ops,
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.min_uV = LDO25_MIN_UV,
+	.uV_step = LDO25_STEP_UV,
+	.n_voltages = LDO25_N_VOLTAGES,
+	.enable_time = 1000,
 };
 
 static const struct regulator_desc t2s_ldo25_desc = {
@@ -133,9 +146,16 @@ static int t2s_ldo25_probe(struct platform_device *pdev)
 	struct regulator_config config = { };
 	struct regulator_dev *rdev;
 
+	const struct of_device_id *match;
+
 	l = devm_kzalloc(dev, sizeof(*l), GFP_KERNEL);
 	if (!l)
 		return -ENOMEM;
+	match = of_match_node(dev->driver->of_match_table, np);
+	if (match && match->data)
+		l->ctrl_reg = (u8)(uintptr_t)match->data;
+	else
+		l->ctrl_reg = S2MPS23_REG_L25CTRL;
 
 	l->acpm_chan = 2;
 	l->pmic_type = 1;
@@ -155,18 +175,21 @@ static int t2s_ldo25_probe(struct platform_device *pdev)
 	config.dev = dev;
 	config.driver_data = l;
 
-	rdev = devm_regulator_register(dev, &t2s_ldo25_desc, &config);
+	rdev = devm_regulator_register(dev,
+			l->ctrl_reg == 0x5e ? &t2s_ldo26_desc : &t2s_ldo25_desc,
+			&config);
 	if (IS_ERR(rdev))
 		return dev_err_probe(dev, PTR_ERR(rdev),
 				     "failed to register LDO25 regulator\n");
 
-	dev_info(dev, "S2MPS23 LDO25 (vdd_mcu_1p8) registered, enabled=%d\n",
-		 t2s_ldo25_is_enabled(rdev));
+	dev_info(dev, "S2MPS23 LDO ctrl=0x%x registered, enabled=%d\n",
+		 l->ctrl_reg, t2s_ldo25_is_enabled(rdev));
 	return 0;
 }
 
 static const struct of_device_id t2s_ldo25_of_match[] = {
-	{ .compatible = "t2s,s2mps23-ldo25" },
+	{ .compatible = "t2s,s2mps23-ldo25", .data = (void *)(uintptr_t)0x5d },
+	{ .compatible = "t2s,s2mps23-ldo26", .data = (void *)(uintptr_t)0x5e },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, t2s_ldo25_of_match);
