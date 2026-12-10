@@ -140,13 +140,13 @@ GP
 ln -sf ../gpu-profile.service $R/etc/systemd/system/multi-user.target.wants/gpu-profile.service
 cat > $R/etc/systemd/system/t2s-cpufreq.service <<'CF'
 [Unit]
-Description=T2S ACPM cpufreq display driver (boot OPPs 1066/1040/1040 MHz)
+Description=T2S ACPM cpufreq (live DVFS fixed freqs; transitions corrupt userspace)
 After=local-fs.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko live_dvfs=1 2>/dev/null || true"
+ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko live_dvfs=1 2>/dev/null || true; echo userspace > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; echo userspace > /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor 2>/dev/null; echo userspace > /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor 2>/dev/null; echo 1066000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_setspeed 2>/dev/null; echo 1560000 > /sys/devices/system/cpu/cpu4/cpufreq/scaling_setspeed 2>/dev/null; echo 2208000 > /sys/devices/system/cpu/cpu7/cpufreq/scaling_setspeed 2>/dev/null; true"
 
 [Install]
 WantedBy=multi-user.target
