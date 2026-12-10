@@ -36,7 +36,7 @@ tree and dumps used while developing.
 
 ## Download
 
-Latest release: **[v124](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v124)** — `bootlinux.img` + checksum.
+Latest release: **[v125](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v125)** — `bootlinux.img` + checksum.
 Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing rootfs installs keep their userspace config.
 
 ## What works
@@ -44,9 +44,9 @@ Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing r
 | Subsystem | Status | Key to making it work |
 | --- | --- | --- |
 | Mainline boot to Arch Linux ARM (systemd) | working | custom kernel + s21stub-packaged boot image + initramfs |
-| Display (60/120 Hz switching) | working | Exynos2100 scanout driver over the bootloader-lit DSIM, vendor DCS rate sequences; full vendor panel sleep/display-on sequences on blank/suspend (a bug that queued a bogus 48 Hz config at shutdown — white/green flash — is fixed) |
+| Display (60/120 Hz switching) | working | Exynos2100 scanout driver over the bootloader-lit DSIM, vendor DCS rate sequences; full vendor panel sleep/display-on sequences on blank/suspend (a bug that queued a bogus 48 Hz config at shutdown — white/green flash — is fixed); flip completion events are queued truthfully (firing events for superseded flips corrupted mutter's buffer-age damage tracking — whole-screen black strobing when a frequently-repainting window forced recomposites — fixed) |
 | Brightness | working | `s6e3fab-bl` backlight driver, vendor DBV table over DSIM command registers |
-| GPU (Mali-G78) | working | Panfrost + Mesa G78 model (see `mesa/`), `/dev/dri` required for Wayland |
+| GPU (Mali-G78) | working | Panfrost + Mesa G78 model (see `mesa/`), `/dev/dri` required for Wayland; fixed 600 MHz clock (stub; real rate firmware-managed), 2 GiB LZ4 ZRAM swap. The custom Mesa build (`mesa/mesa-g78.tgz`) and session env are installed by `tools/pushroot.sh` + rootfs, so fresh installs get GPU accel (apps + GNOME kmsro compositing) out of the box. Bundled `nvtop (GPU)` shows correct Mali-G78 name/temp/utilization (System Monitor/Mission Center enumerate GPUs via Vulkan, which G78 lacks) |
 | Onboard UFS root/storage | working | custom `ufs-e2100` host driver (`kernel/drivers/ufs/`) |
 | USB networking and SSH | working | USB composite gadget; the recovery path if anything else breaks |
 | USB host (OTG) | working | DWC3 `dr_mode=otg` + `usb-role-switch`; role flipped via `/sys/class/usb_role/*/role`, VBUS boost driven by the PHY driver via the MAX77705 charger (CNFG_00 BOOST|OTG) — DualSense and phones enumerate as host devices |
@@ -59,12 +59,12 @@ Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing r
 | Suspend/resume | working | power button suspends via logind (`HandlePowerKey=suspend`), wakes on press |
 | Thermal | working | ACPM TMU zones (big/mid/little/g3d/isp/npu/cp) registered as thermal zones in the ACPM RTC driver (`t2s_acpm_rtc.c`), temps in °C×1000 under `/sys/class/thermal` |
 | Haptics | working | CS40L2X haptics driver + firmware (packed in the initramfs) |
-| Gyroscope / sensors | in progress | sensorhub MCU (BCM47755) is powered via the S2MPS23 LDO25 (`vdd_mcu_1p8`) regulator and gyro/accel/light IIO channels exist, but the BBD application patch download isn't implemented yet, so samples don't flow |
-| DisplayPort-out (USB-C Alt Mode) | working | PD contract + alt-mode via MAX77705 MUIC, combo-PHY (gen2-v4) + HBR2 link training, DECON2/DPP2 scanout (DPP2 BASE = carveout physical, AFBC off for raw fb, XRGB8888) and DPIF2/SST1 output at 1080p60. DRM DisplayPort connector (manual CRTC with real vblank counter via hrtimer): plug-in hotplugs and mutter modesets the live desktop onto the monitor (window dragging across displays works). Panel 120Hz switching also fixed (v123 enable/disable restored; refresh-work reschedule after panel_on). Caveats: rendering can be finicky on replug/disconnect-reconnect (link-training EQ occasionally needs a monitor power-cycle/replug to recover, a full dock replug, or rebooting Linux on the phone); toggling Primary Display in Settings can hang - leave Built-in as primary. Compositing is GPU-accelerated via Mesa kmsro (render on Mali-G78/Panfrost, scanout on DECON2) with the mesa-g78 session env. DisplayLink dongles also work via UDL over USB host |
+| Gyroscope / sensors | in progress | sensorhub MCU (BCM47755) is powered via the S2MPS23 LDO25 (`vdd_mcu_1p8`) regulator and gyro/accel/light IIO channels exist. Stock Android `lhd` now runs on the phone (bundled minimal Android root in `tools/android-root.tgz` + `tools/sensorhub/` shim for binder-property/vdso quirks) and synchronizes with the chip (autobaud/version OK), but the BBD application patch download stalls at ~8% (MCU asserts `ESW:CRASHED`) across all transport configs tried (PIO/DMA, bitrates, frame sizes, both patch variants) — samples still don't flow, and GPS (same chip) is likewise blocked. Parked; details in `HANDOFF`-style notes in git history |
+| DisplayPort-out (USB-C Alt Mode) | working | PD contract + alt-mode via MAX77705 MUIC, combo-PHY (gen2-v4) + HBR2 link training, DECON2/DPP2 scanout (DPP2 BASE = carveout physical, AFBC off for raw fb, XRGB8888) and DPIF2/SST1 output at 1080p60. DRM DisplayPort connector (manual CRTC with real vblank counter via hrtimer): plug-in hotplugs and mutter modesets the live desktop onto the monitor (window dragging across displays works). Panel 120Hz switching also fixed (v123 enable/disable restored; refresh-work reschedule after panel_on). Caveats: rendering can be finicky on replug/disconnect-reconnect (link-training EQ occasionally needs a monitor power-cycle/replug to recover, a full dock replug, or rebooting Linux on the phone); toggling Primary Display in Settings can hang - leave Built-in as primary; unplugging the dock can wedge a DP-1 commit (`flip_done timed out` freeze — reboot recovers). Compositing is GPU-accelerated via Mesa kmsro (render on Mali-G78/Panfrost, scanout on DECON2) with the mesa-g78 session env. DisplayLink dongles also work via UDL over USB host |
 | NFC | in progress | NXP SN110U (DT name pn547) over I2C via mainline nxp-nci: pvdd on S2MPS23 LDO26, OSC_NFC clock via PMU_ALIVE CLKOUT1 (enabled in s2mpu initcall), CORE_INIT works, Samsung RF board config blocks written at DEV_UP. Tag detection not yet confirmed (RF tuning/power still being validated); needs a userspace stack (neard) for tag reads. eSE/card-emulation not expected to work |
 | Torch/flashlight (rear LED) | working | S2MPB02 torch driver (`kernel/drivers/s2mpb02-flash/`, DTS v113, brightness 0–15 = 0–300 mA/channel, BB buck enabled at probe) |
 | Audio (ABOX Calliope DSP) | in progress | DSP firmware loads and the front-end was brought up; back-end graph still faults at DSP "Go processing" — see `docs/AUDIO_STATUS.md` |
-| CPU DVFS | not yet | ACPM cpufreq experiment hung at boot and was removed (v101); clusters run at fixed boot clocks |
+| CPU DVFS | working (fixed boost) | `t2s_acpm_cpufreq` over ACPM DVFS ch5: `scaling_cur_freq` reports correctly (an early table-units bug read 0.00 GHz). Live mode (`live_dvfs=1`, loaded by `t2s-cpufreq.service`) sets real frequencies — verified by benchmark (big cluster 6.1M→15.9M loop iterations at 1040→2808 MHz). Shipped config is *fixed* boosted freqs via the userspace governor (big 2288 / mid 1560 / little 1066 MHz; the 2208 setspeed resolves to the 2288 table step): frequency *transitions* corrupt userspace execution on this hardware (JVM fatals, gnome-shell segfault under ondemand even with 1-OPP-step ramping), so dynamic scaling is intentionally not used |
 | Modem, cameras | not done | — |
 
 ## Repo layout
@@ -84,7 +84,7 @@ kernel/
     ufs/               Exynos2100 UFS host driver (plus stride128-good / final-candidate alternates)
 bootloader/            s21stub: the boot-image stub packer (pack.py) and the aarch64 stub source
 rootfs/                Initramfs: init.c (pid 1), rootfs.sh.in (tarball receiver), initramfs.list
-tools/                 Build and flash tooling: build.sh, flash.sh, pushroot.sh, device-tests/
+tools/                 Build and flash tooling: build.sh, flash.sh, pushroot.sh, device-tests/, nvtop (GPU monitor), android-root.tgz (lhd runtime), sensorhub/ (lhd shim)
 firmware/              What firmware blobs are needed and where to get them (no blobs shipped)
 mesa/                  Mesa source tree used for the Panfrost G78 model (patch_mesa_g78.py at its root)
 artifacts/             Local build outputs (boot images, Image, DTBs) — gitignored
