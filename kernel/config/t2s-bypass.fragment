@@ -1,0 +1,6 @@
+# t2s ABOX bypass test kernel: ABOX/MADERA as modules (never loaded) so the
+# abox platform device exists (iommu group/master for sysmmu_aud) while the
+# vendor DSP stack stays inert. Revert by removing this fragment merge.
+CONFIG_SND_SOC_SAMSUNG_ABOX=m
+CONFIG_SND_SOC_EXYNOS2100_MADERA=m
+CONFIG_SND_SOC_SAMSUNG_EXYNOS2100_ABOX=y

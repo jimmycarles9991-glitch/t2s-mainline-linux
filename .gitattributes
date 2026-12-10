@@ -8,3 +8,4 @@
 *.img binary
 *.bin binary
 *.dtb binary
+kernel/patches/0100-t2s-intree.patch -text

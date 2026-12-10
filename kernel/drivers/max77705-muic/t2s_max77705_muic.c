@@ -281,6 +281,30 @@ static void t2s_muic_pd_work(struct work_struct *work)
 		}
 		if (num > 0) {
 			u8 sel = 0x01;
+			u32 best_mv = 0;
+			int i;
+
+			/* Pick highest fixed PDO <=15V/>=1A (9V/15V fast
+			 * charge); spec parse, fallback PDO2 (typical 9V). */
+			for (i = 0; i < num && i < 7; i++) {
+				u32 pdo = resp[2 + i * 4] |
+					  (resp[3 + i * 4] << 8) |
+					  (resp[4 + i * 4] << 16) |
+					  (resp[5 + i * 4] << 24);
+				u32 type = pdo >> 30;
+				u32 volt_mv = ((pdo >> 20) & 0x3ff) * 10;
+				u32 curr_ma = ((pdo >> 10) & 0x3ff) * 10;
+
+				if (!type && volt_mv >= 5000 && volt_mv <= 15000 &&
+				    curr_ma >= 1000 && volt_mv > best_mv) {
+					best_mv = volt_mv;
+					sel = i + 1;
+				}
+			}
+			if (!best_mv && num >= 2)
+				sel = 0x02;
+			dev_info(&m->i2c->dev, "PDO select %u best_mv=%u\n",
+				 sel, best_mv);
 
 			ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST, &sel, 1, resp);
 			dev_info(&m->i2c->dev, "SRCCAP_REQUEST select ret %d result=0x%02x\n",

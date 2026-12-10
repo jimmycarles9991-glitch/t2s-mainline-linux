@@ -100,8 +100,32 @@ chmod 755 $R/usr/local/sbin/kexec-boot
 # t2s: raise charger input/charge-current limits on every attach event
 # (mainline max77705 driver defaults to 500mA ICL / 450mA CC; the PDIC
 # negotiates up to 15V PPS but nothing tells the charger to use it).
+cat > $R/etc/systemd/system/t2s-fastcharge.service <<'FCU'
+[Unit]
+Description=t2s fast charge limits
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "echo 2000000 > /sys/class/power_supply/max77705-charger/input_current_limit; echo 3000000 > /sys/class/power_supply/max77705-charger/constant_charge_current"
+
+[Install]
+WantedBy=multi-user.target
+FCU
+cat > $R/etc/systemd/system/t2s-fastcharge.path <<'FCP'
+[Unit]
+Description=watch charger online for fast charge
+
+[Path]
+PathExists=/sys/class/power_supply/max77705-charger/online
+Unit=t2s-fastcharge.service
+
+[Install]
+WantedBy=multi-user.target
+FCP
+ln -sf /etc/systemd/system/t2s-fastcharge.path $R/etc/systemd/system/multi-user.target.wants/t2s-fastcharge.path
+ln -sf /etc/systemd/system/t2s-fastcharge.service $R/etc/systemd/system/multi-user.target.wants/t2s-fastcharge.service
 cat > $R/etc/udev/rules.d/99-t2s-fastcharge.rules <<'FC'
-SUBSYSTEM=="power_supply", KERNEL=="max77705-charger", ATTR{status}=="Charging", RUN+="/bin/sh -c \"echo 2000000 > /sys/class/power_supply/max77705-charger/input_current_limit; echo 2000000 > /sys/class/power_supply/max77705-charger/constant_charge_current\""
+SUBSYSTEM=="power_supply", KERNEL=="max77705-charger", ATTR{status}=="Charging", RUN+="/bin/sh -c \"echo 2000000 > /sys/class/power_supply/max77705-charger/input_current_limit; echo 3000000 > /sys/class/power_supply/max77705-charger/constant_charge_current\""
 FC
 mkdir -p $R/home/alarm/.config/environment.d
 cat > $R/home/alarm/.config/environment.d/mesa-g78.conf <<'ME'

@@ -462,6 +462,206 @@ index 000000000..353e2e14b
 +
 +MODULE_DESCRIPTION("Exynos2100 ACPM cpufreq driver (t2s)");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/dma/pl330.c b/drivers/dma/pl330.c
+index 6214d9000..d1c77eb87 100644
+--- a/drivers/dma/pl330.c
++++ b/drivers/dma/pl330.c
+@@ -319,8 +319,8 @@ struct pl330_reqcfg {
+  * There may be more than one xfer in a request.
+  */
+ struct pl330_xfer {
+-	u32 src_addr;
+-	u32 dst_addr;
++	dma_addr_t src_addr;
++	dma_addr_t dst_addr;
+ 	/* Size to xfer */
+ 	u32 bytes;
+ };
+@@ -371,6 +371,9 @@ struct _pl330_tbd {
+ struct pl330_thread {
+ 	u8 id;
+ 	int ev;
++	/* Samsung AXI wrapper regs (upper addr bits), NULL if no wrapper */
++	void __iomem *ar_wrapper;
++	void __iomem *aw_wrapper;
+ 	/* If the channel is not yet acquired by any client */
+ 	bool free;
+ 	/* Parent DMAC */
+@@ -485,6 +488,9 @@ struct pl330_dmac {
+ 	dma_addr_t		mcode_bus;
+ 	/* CPU address of MicroCode buffer */
+ 	void			*mcode_cpu;
++	/* Samsung wrapper support (t2s): per-channel AR/AW + inst regs */
++	bool			wrapper;
++	void __iomem		*inst_wrapper;
+ 	/* List of all Channel threads */
+ 	struct pl330_thread	*channels;
+ 	/* Pointer to the MANAGER thread */
+@@ -1398,9 +1404,9 @@ static inline int _setup_xfer(struct pl330_dmac *pl330,
+ 	int off = 0;
+ 
+ 	/* DMAMOV SAR, x->src_addr */
+-	off += _emit_MOV(dry_run, &buf[off], SAR, x->src_addr);
++	off += _emit_MOV(dry_run, &buf[off], SAR, (u32)x->src_addr);
+ 	/* DMAMOV DAR, x->dst_addr */
+-	off += _emit_MOV(dry_run, &buf[off], DAR, x->dst_addr);
++	off += _emit_MOV(dry_run, &buf[off], DAR, (u32)x->dst_addr);
+ 
+ 	/* Setup Loop(s) */
+ 	off += _setup_loops(pl330, dry_run, &buf[off], pxs);
+@@ -1547,6 +1553,15 @@ static int pl330_submit_req(struct pl330_thread *thrd,
+ 	thrd->req[idx].desc = desc;
+ 	_setup_req(pl330, 0, thrd, idx, &xs);
+ 
++	if (pl330->ddma.dev->of_node && pl330->wrapper) {
++		__raw_writel((xs.desc->px.src_addr >> 32) & 0xf, thrd->ar_wrapper);
++		__raw_writel((xs.desc->px.dst_addr >> 32) & 0xf, thrd->aw_wrapper);
++		pr_info_ratelimited("t2s pl330 wrap ch%d src=%pa dst=%pa ar=%p aw=%p rb_ar=%08x rb_aw=%08x\n",
++			thrd->id, &xs.desc->px.src_addr, &xs.desc->px.dst_addr,
++			thrd->ar_wrapper, thrd->aw_wrapper,
++			readl(thrd->ar_wrapper), readl(thrd->aw_wrapper));
++	}
++
+ 	ret = 0;
+ 
+ xfer_exit:
+@@ -1881,6 +1896,60 @@ static inline void _reset_thread(struct pl330_thread *thrd)
+ 	thrd->req_running = -1;
+ }
+ 
++/* t2s: Samsung PL330 AXI wrapper helpers (from stock dma-pl330.c).
++ * The wrapper latches address bits [35:32] per channel: the DMAC
++ * generates 32-bit addresses, buffers above 4 GiB need the top bits.
++ */
++static void __iomem *of_dma_get_arwrapper_address(struct device_node *np, unsigned int num)
++{
++	const __be32 *reg_list;
++	unsigned int length, count;
++
++	reg_list = of_get_property(np, "dma-arwrapper", &length);
++	count = (unsigned int)(length / sizeof(unsigned int));
++	if (!reg_list || num >= count)
++		return NULL;
++	return ioremap(be32_to_cpup(reg_list + num), SZ_32);
++}
++
++static void __iomem *of_dma_get_awwrapper_address(struct device_node *np, unsigned int num)
++{
++	const __be32 *reg_list;
++	unsigned int length, count;
++
++	reg_list = of_get_property(np, "dma-awwrapper", &length);
++	count = (unsigned int)(length / sizeof(unsigned int));
++	if (!reg_list || num >= count)
++		return NULL;
++	return ioremap(be32_to_cpup(reg_list + num), SZ_32);
++}
++
++static void __iomem *of_dma_get_instwrapper_address(struct device_node *np)
++{
++	const __be32 *reg_list;
++	int ret = 0;
++
++	reg_list = of_get_property(np, "dma-instwrapper", NULL);
++	if (!reg_list)
++		return NULL;
++	ret = be32_to_cpup(reg_list);
++	if (!ret)
++		return NULL;
++	return ioremap(ret, SZ_32);
++}
++
++static bool of_dma_get_wrapper_available(struct device_node *np)
++{
++	const __be32 *reg_list;
++	int ret = 0;
++
++	reg_list = of_get_property(np, "dma-instwrapper", NULL);
++	if (!reg_list)
++		return false;
++	ret = be32_to_cpup(reg_list);
++	return ret != 0;
++}
++
+ static int dmac_alloc_threads(struct pl330_dmac *pl330)
+ {
+ 	int chans = pl330->pcfg.num_chan;
+@@ -1899,6 +1968,12 @@ static int dmac_alloc_threads(struct pl330_dmac *pl330)
+ 		thrd->dmac = pl330;
+ 		_reset_thread(thrd);
+ 		thrd->free = true;
++		if (pl330->ddma.dev->of_node && pl330->wrapper) {
++			thrd->ar_wrapper = of_dma_get_arwrapper_address(
++					pl330->ddma.dev->of_node, i);
++			thrd->aw_wrapper = of_dma_get_awwrapper_address(
++					pl330->ddma.dev->of_node, i);
++		}
+ 	}
+ 
+ 	/* MANAGER is indexed at the end */
+@@ -1920,10 +1995,18 @@ static int dmac_alloc_resources(struct pl330_dmac *pl330)
+ 	 * Alloc MicroCode buffer for 'chans' Channel threads.
+ 	 * A channel's buffer offset is (Channel_Id * MCODE_BUFF_PERCHAN)
+ 	 */
++	if (pl330->ddma.dev->of_node && pl330->wrapper)
++		pl330->inst_wrapper = of_dma_get_instwrapper_address(
++				pl330->ddma.dev->of_node);
++
+ 	pl330->mcode_cpu = dma_alloc_attrs(pl330->ddma.dev,
+ 				chans * pl330->mcbufsz,
+ 				&pl330->mcode_bus, GFP_KERNEL,
+ 				DMA_ATTR_PRIVILEGED);
++	pr_info("t2s pl330 wrapper=%d inst=%p mcode=%pa\n", pl330->wrapper,
++		pl330->inst_wrapper, &pl330->mcode_bus);
++	if (pl330->inst_wrapper)
++		__raw_writel((pl330->mcode_bus >> 32) & 0xf, pl330->inst_wrapper);
+ 	if (!pl330->mcode_cpu) {
+ 		dev_err(pl330->ddma.dev, "%s:%d Can't allocate memory!\n",
+ 			__func__, __LINE__);
+@@ -3019,9 +3102,18 @@ pl330_probe(struct amba_device *adev, const struct amba_id *id)
+ 	int num_chan;
+ 	struct device_node *np = adev->dev.of_node;
+ 
+-	ret = dma_set_mask_and_coherent(&adev->dev, DMA_BIT_MASK(32));
+-	if (ret)
+-		return ret;
++	{
++		u32 maskbits = 32, cmaskbits = 32;
++
++		of_property_read_u32(np, "dma-mask-bit", &maskbits);
++		of_property_read_u32(np, "coherent-mask-bit", &cmaskbits);
++		ret = dma_set_mask(&adev->dev, DMA_BIT_MASK(maskbits));
++		if (!ret)
++			ret = dma_set_coherent_mask(&adev->dev,
++						    DMA_BIT_MASK(cmaskbits));
++		if (ret)
++			return ret;
++	}
+ 
+ 	/* Allocate a new DMAC and its Channels */
+ 	pl330 = devm_kzalloc(&adev->dev, sizeof(*pl330), GFP_KERNEL);
+@@ -3032,6 +3124,21 @@ pl330_probe(struct amba_device *adev, const struct amba_id *id)
+ 	pd->dev = &adev->dev;
+ 
+ 	pl330->mcbufsz = 0;
++	pl330->wrapper = np && of_dma_get_wrapper_available(np);
++	if (pl330->wrapper) {
++		/* t2s: ungate PDMA QCH clocks (CMU_BUS1+0x310c/0x3110):
++		 * without them the DMAC AXI side stalls (transfers time
++		 * out) though APB config registers remain accessible. */
++		void __iomem *cmu_bus1 = ioremap(0x1a400000, 0x8000);
++
++		if (cmu_bus1) {
++			writel(readl(cmu_bus1 + 0x310c) | 3U, cmu_bus1 + 0x310c);
++			writel(readl(cmu_bus1 + 0x3110) | 3U, cmu_bus1 + 0x3110);
++			dev_info(&adev->dev, "t2s PDMA QCH ungated: %08x %08x\n",
++				 readl(cmu_bus1 + 0x310c), readl(cmu_bus1 + 0x3110));
++			iounmap(cmu_bus1);
++		}
++	}
+ 
+ 	/* get quirk */
+ 	for (i = 0; i < ARRAY_SIZE(of_quirks); i++)
 diff --git a/drivers/firmware/Makefile b/drivers/firmware/Makefile
 index be46f1e1d..91dc9b739 100644
 --- a/drivers/firmware/Makefile
@@ -481,6 +681,182 @@ index be46f1e1d..91dc9b739 100644
 +obj-y += t2s_aboxfw2.o
 +# obj-y += t2s_sysmmuprobe.o
 +obj-y += t2s_s2mps23_keys.o
+diff --git a/drivers/firmware/cirrus/cs_dsp.c b/drivers/firmware/cirrus/cs_dsp.c
+index bb93b24c6..7e4dcb829 100644
+--- a/drivers/firmware/cirrus/cs_dsp.c
++++ b/drivers/firmware/cirrus/cs_dsp.c
+@@ -29,6 +29,22 @@
+ 
+ #include "cs_dsp.h"
+ 
++#include <linux/fcntl.h>
++#include <linux/fs.h>
++#include <linux/uaccess.h>
++static void t2s_mark(const char *s)
++{
++	struct file *f = filp_open("/root/csdsplog.txt", O_WRONLY|O_CREAT|O_APPEND, 0644);
++	loff_t pos;
++	if (IS_ERR(f))
++		return;
++	pos = f->f_pos;
++	kernel_write(f, s, strlen(s), &pos);
++	kernel_write(f, "\n", 1, &pos);
++	vfs_fsync(f, 0);
++	filp_close(f, NULL);
++}
++
+ /*
+  * When the KUnit test is running the error-case tests will cause a lot
+  * of messages. Rate-limit to prevent overflowing the kernel log buffer
+@@ -764,6 +780,32 @@ int cs_dsp_coeff_write_acked_control(struct cs_dsp_coeff_ctl *ctl, unsigned int
+ }
+ EXPORT_SYMBOL_NS_GPL(cs_dsp_coeff_write_acked_control, "FW_CS_DSP");
+ 
++
++/* t2s: hsi2c FIFO times out on >8B data transfers; chunk raw writes. */
++static int t2s_raw_write_chunked(struct regmap *regmap, unsigned int reg,
++				 const void *data, size_t len)
++{
++	const u8 *p = data;
++	size_t off = 0;
++	int ret = 0;
++
++	pr_emerg("T2SMARK rawchunk start reg=%#x len=%zu\n", reg, len);
++	while (off < len) {
++		size_t chunk = min_t(size_t, len - off, 8);
++
++		ret = regmap_raw_write(regmap, reg + off, p + off, chunk);
++		if (ret) {
++			pr_emerg("T2SMARK rawchunk FAIL off=%zu ret=%d\n", off, ret);
++			return ret;
++		}
++		off += chunk;
++		if (!(off & 0x1ff))
++			pr_emerg("T2SMARK rawchunk off=%zu/%zu\n", off, len);
++	}
++	pr_emerg("T2SMARK rawchunk done len=%zu\n", len);
++	return 0;
++}
++
+ static int cs_dsp_coeff_write_ctrl_raw(struct cs_dsp_coeff_ctl *ctl,
+ 				       unsigned int off, const void *buf, size_t len)
+ {
+@@ -780,8 +822,7 @@ static int cs_dsp_coeff_write_ctrl_raw(struct cs_dsp_coeff_ctl *ctl,
+ 	if (!scratch)
+ 		return -ENOMEM;
+ 
+-	ret = regmap_raw_write(dsp->regmap, reg, scratch,
+-			       len);
++	ret = t2s_raw_write_chunked(dsp->regmap, reg, scratch, len);
+ 	if (ret) {
+ 		cs_dsp_err(dsp, "Failed to write %zu bytes to %x: %d\n",
+ 			   len, reg, ret);
+@@ -885,7 +926,19 @@ static int cs_dsp_coeff_read_ctrl_raw(struct cs_dsp_coeff_ctl *ctl,
+ 	if (!scratch)
+ 		return -ENOMEM;
+ 
+-	ret = regmap_raw_read(dsp->regmap, reg, scratch, len);
++	{
++		size_t roff = 0;
++
++		while (roff < len) {
++			size_t chunk = min_t(size_t, len - roff, 8);
++
++			ret = regmap_raw_read(dsp->regmap, reg + roff,
++					      (u8 *)scratch + roff, chunk);
++			if (ret)
++				break;
++			roff += chunk;
++		}
++	}
+ 	if (ret) {
+ 		cs_dsp_err(dsp, "Failed to read %zu bytes from %x: %d\n",
+ 			   len, reg, ret);
+@@ -970,6 +1023,7 @@ EXPORT_SYMBOL_GPL(cs_dsp_coeff_lock_and_read_ctrl);
+ 
+ static int cs_dsp_coeff_init_control_caches(struct cs_dsp *dsp)
+ {
++	pr_emerg("T2SMARK coeff_init_caches enter\n");
+ 	struct cs_dsp_coeff_ctl *ctl;
+ 	int ret;
+ 
+@@ -1383,6 +1437,7 @@ static int cs_dsp_check_coeff_flags(struct cs_dsp *dsp,
+ static int cs_dsp_parse_coeff(struct cs_dsp *dsp,
+ 			      const struct wmfw_region *region)
+ {
++	pr_emerg("T2SMARK parse_coeff enter\n");
+ 	struct cs_dsp_alg_region alg_region = {};
+ 	struct cs_dsp_coeff_parsed_alg alg_blk;
+ 	struct cs_dsp_coeff_parsed_coeff coeff_blk;
+@@ -1671,7 +1726,8 @@ static int cs_dsp_load(struct cs_dsp *dsp, const struct firmware *firmware,
+ 			}
+ 
+ 			memcpy(buf, region->data, region_len);
+-			ret = regmap_raw_write(regmap, reg, buf, region_len);
++			pr_emerg("T2SMARK load region %s len=%zu reg=%#x\n", region_name, region_len, reg);
++			ret = t2s_raw_write_chunked(regmap, reg, buf, region_len);
+ 			if (ret != 0) {
+ 				cs_dsp_err(dsp,
+ 					   "%s.%d: Failed to write %zu bytes at %d in %s: %d\n",
+@@ -2155,6 +2211,7 @@ static int cs_dsp_halo_create_regions(struct cs_dsp *dsp, __be32 id, __be32 ver,
+ 
+ static int cs_dsp_halo_setup_algs(struct cs_dsp *dsp)
+ {
++	pr_emerg("T2SMARK halo_setup_algs enter\n");
+ 	struct wmfw_halo_id_hdr halo_id;
+ 	struct wmfw_halo_alg_hdr *halo_alg;
+ 	const struct cs_dsp_region *mem;
+@@ -2217,6 +2274,7 @@ static int cs_dsp_halo_setup_algs(struct cs_dsp *dsp)
+ static int cs_dsp_load_coeff(struct cs_dsp *dsp, const struct firmware *firmware,
+ 			     const char *file)
+ {
++	pr_emerg("T2SMARK load_coeff enter\n");
+ 	LIST_HEAD(buf_list);
+ 	struct regmap *regmap = dsp->regmap;
+ 	struct wmfw_coeff_hdr *hdr;
+@@ -2795,35 +2853,42 @@ int cs_dsp_power_up(struct cs_dsp *dsp,
+ {
+ 	int ret;
+ 
++	pr_emerg("T2SMARK cs_dsp_power_up locked\n");
+ 	mutex_lock(&dsp->pwr_lock);
+ 
+ 	dsp->fw_name = fw_name;
+ 
++	pr_emerg("T2SMARK cs_dsp_power_up enter\n");
+ 	if (dsp->ops->enable_memory) {
+ 		ret = dsp->ops->enable_memory(dsp);
+ 		if (ret != 0)
+ 			goto err_mutex;
+ 	}
+ 
++	pr_emerg("T2SMARK cs_dsp_power_up after enable_memory\n");
+ 	if (dsp->ops->enable_core) {
+ 		ret = dsp->ops->enable_core(dsp);
+ 		if (ret != 0)
+ 			goto err_mem;
+ 	}
+ 
++	pr_emerg("T2SMARK cs_dsp_power_up after enable_core\n");
+ 	ret = cs_dsp_load(dsp, wmfw_firmware, wmfw_filename);
+ 	if (ret != 0)
+ 		goto err_ena;
+ 
++	pr_emerg("T2SMARK cs_dsp_power_up after load\n");
+ 	ret = dsp->ops->setup_algs(dsp);
+ 	if (ret != 0)
+ 		goto err_ena;
+ 
++	pr_emerg("T2SMARK cs_dsp_power_up after setup_algs\n");
+ 	ret = cs_dsp_load_coeff(dsp, coeff_firmware, coeff_filename);
+ 	if (ret != 0)
+ 		goto err_ena;
+ 
+ 	/* Initialize caches for enabled and unset controls */
++	pr_emerg("T2SMARK cs_dsp_power_up after load_coeff\n");
+ 	ret = cs_dsp_coeff_init_control_caches(dsp);
+ 	if (ret != 0)
+ 		goto err_ena;
 diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
 index 6194b3b53..9f45271cc 100644
 --- a/drivers/firmware/samsung/exynos-acpm.c
@@ -2194,10 +2570,10 @@ index 000000000..20200edd1
 +obj-$(CONFIG_DRM_EXYNOS2100_SCANOUT) += exynos2100_scanout.o
 diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 new file mode 100644
-index 000000000..273657b20
+index 000000000..d4c9e2036
 --- /dev/null
 +++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
-@@ -0,0 +1,1170 @@
+@@ -0,0 +1,1177 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Exynos2100 scanout-only DRM driver (DECON0 window 2 <- DPP DMA1).
@@ -2235,8 +2611,8 @@ index 000000000..273657b20
 +/* t2s-dp external connector glue (weak: DP driver may be absent) */
 +extern bool t2s_dp_ext_connected(void) __attribute__((weak));
 +extern int t2s_dp_ext_edid(u8 *buf) __attribute__((weak));
-+extern int t2s_dp_ext_modeset(phys_addr_t fb) __attribute__((weak));
-+extern void t2s_dp_ext_set_fb(phys_addr_t fb) __attribute__((weak));
++extern int t2s_dp_ext_modeset(phys_addr_t fb, u32 pitch, u32 height) __attribute__((weak));
++extern void t2s_dp_ext_set_fb(phys_addr_t fb, u32 pitch, u32 height) __attribute__((weak));
 +extern void t2s_dp_ext_blank(void) __attribute__((weak));
 +#include <drm/drm_framebuffer.h>
 +#include <drm/drm_gem_atomic_helper.h>
@@ -2296,6 +2672,8 @@ index 000000000..273657b20
 +	struct delayed_work dp_modeset_work;
 +	struct hrtimer dp_vbl_timer;
 +	dma_addr_t dp_fb_phys;
++	u32 dp_fb_pitch;
++	u32 dp_fb_height;
 +	void __iomem *decon, *dma;
 +	void __iomem *dsim;		/* optional: refresh switching */
 +	int cur_refresh;		/* panel rate currently driven (assumed 60 at boot) */
@@ -2922,7 +3300,8 @@ index 000000000..273657b20
 +	int ret = -ENODEV;
 +
 +	if (t2s_dp_ext_modeset)
-+		ret = t2s_dp_ext_modeset(x->dp_fb_phys);
++		ret = t2s_dp_ext_modeset(x->dp_fb_phys, x->dp_fb_pitch,
++					 x->dp_fb_height);
 +	if (!ret)
 +		x->dp_trained = true;
 +	dev_info(x->drm.dev, "DP ext modeset(work) ret %d fb %pad\n",
@@ -2991,6 +3370,8 @@ index 000000000..273657b20
 +	drm_crtc_vblank_get(crtc);
 +	if (ps && ps->fb) {
 +		x->dp_fb_phys = drm_fb_dma_get_gem_addr(ps->fb, ps, 0);
++		x->dp_fb_pitch = ps->fb->pitches[0];
++		x->dp_fb_height = ps->fb->height;
 +		x->dp_trained = false;
 +		/* Delay past MUIC VDM settling (workqueue context). */
 +		schedule_delayed_work(&x->dp_modeset_work,
@@ -3088,7 +3469,9 @@ index 000000000..273657b20
 +	 * powered/programmed the block. */
 +	if (x->dp_trained && plane->state->fb && t2s_dp_ext_set_fb)
 +		t2s_dp_ext_set_fb(drm_fb_dma_get_gem_addr(plane->state->fb,
-+							  plane->state, 0));
++							  plane->state, 0),
++				  plane->state->fb->pitches[0],
++				  plane->state->fb->height);
 +}
 +
 +static void x2100_dp_plane_atomic_disable(struct drm_plane *plane,
@@ -3639,10 +4022,10 @@ index 21ddf4502..053fe9f87 100644
  	.desc			= DRIVER_DESC,
 diff --git a/drivers/gpu/drm/t2s_dp_probe.c b/drivers/gpu/drm/t2s_dp_probe.c
 new file mode 100644
-index 000000000..f912c90ed
+index 000000000..2fa21089c
 --- /dev/null
 +++ b/drivers/gpu/drm/t2s_dp_probe.c
-@@ -0,0 +1,3316 @@
+@@ -0,0 +1,3335 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * t2s DP-out probe (milestone 1 of DP bring-up, see docs/DP_OUT.md).
@@ -3703,6 +4086,8 @@ index 000000000..f912c90ed
 +	void *test_fb;
 +	dma_addr_t test_fb_phys;
 +	phys_addr_t test_fb_dma_phys;	/* phys for DPP2 BASE (no SysMMU) */
++	u32 fb_pitch;
++	u32 fb_height;
 +	struct page *test_pg;
 +	struct clk *aclk;
 +	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
@@ -5822,6 +6207,9 @@ index 000000000..f912c90ed
 +{
 +	unsigned int i;
 +	u32 size_val = T2S_DP_SIZE_VAL;
++
++	if (dp->fb_pitch >= 4 && dp->fb_height)
++		size_val = (dp->fb_height << 16) | (dp->fb_pitch / 4);
 +	u32 g, shd;
 +	int ret;
 +	/* QCH_CON offsets, vendor cmucal-sfr.c:
@@ -6004,9 +6392,12 @@ index 000000000..f912c90ed
 +		u32 v = t2s_android_dpp2_ch0[i].val;
 +
 +		/* SRC height is 1088 in Android (0x04400780), DST 1080
-+		 * (0x04380780); patch only DST-value entries. */
++		 * (0x04380780); patch DST entries to fb size and SRC
++		 * width field to fb pitch/4. */
 +		if (v == 0x04380780)
 +			v = size_val;
++		else if (v == 0x04400780 && dp->fb_pitch >= 4)
++			v = (v & 0xffff0000U) | (dp->fb_pitch / 4);
 +		writel(v, dp->dpp2 + t2s_android_dpp2_ch0[i].off);
 +	}
 +	if (!dp->fb_full) {
@@ -6915,15 +7306,17 @@ index 000000000..f912c90ed
 +}
 +EXPORT_SYMBOL_GPL(t2s_dp_ext_edid);
 +
-+int t2s_dp_ext_modeset(phys_addr_t fb_phys)
++int t2s_dp_ext_modeset(phys_addr_t fb_phys, u32 pitch, u32 height)
 +{
 +	if (!t2s_dp_inst)
 +		return -ENODEV;
++	t2s_dp_inst->fb_pitch = pitch;
++	t2s_dp_inst->fb_height = height;
 +	return t2s_dp_video_start(t2s_dp_inst, fb_phys);
 +}
 +EXPORT_SYMBOL_GPL(t2s_dp_ext_modeset);
 +
-+void t2s_dp_ext_set_fb(phys_addr_t fb_phys)
++void t2s_dp_ext_set_fb(phys_addr_t fb_phys, u32 pitch, u32 height)
 +{
 +	struct t2s_dp *dp = t2s_dp_inst;
 +
@@ -6934,6 +7327,15 @@ index 000000000..f912c90ed
 +	 * ~256-540 lines - bisected 2026-12-09). */
 +	writel((u32)fb_phys, dp->dpp2 + 0x440);
 +	writel((u32)fb_phys, dp->dpp2 + 0x444);
++	/* SRC width = pitch/4 (DPP2 has no pitch register; SRC_SIZE
++	 * width serves as pitch). Replugs where mutter allocates a
++	 * differently-pitched fb must not reuse the 1920 template. */
++	if (pitch >= 4 && (pitch & 3) == 0) {
++		u32 src = readl(dp->dpp2 + 0x10);
++
++		src = (src & 0xffff0000U) | (pitch / 4);
++		writel(src, dp->dpp2 + 0x410);
++	}
 +	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, BIT(0), BIT(0));
 +}
 +EXPORT_SYMBOL_GPL(t2s_dp_ext_set_fb);
@@ -121808,10 +122210,10 @@ index 000000000..8f5146ae5
 +MODULE_DESCRIPTION("Image Loader");
 diff --git a/drivers/soc/samsung/t2s_max77705_muic.c b/drivers/soc/samsung/t2s_max77705_muic.c
 new file mode 100644
-index 000000000..a6169d6cc
+index 000000000..b9bb22441
 --- /dev/null
 +++ b/drivers/soc/samsung/t2s_max77705_muic.c
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,816 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * t2s_max77705_muic.c - MAX77705 MUIC (USB-C PDIC) driver, DP-out M4.
@@ -122095,6 +122497,30 @@ index 000000000..a6169d6cc
 +		}
 +		if (num > 0) {
 +			u8 sel = 0x01;
++			u32 best_mv = 0;
++			int i;
++
++			/* Pick highest fixed PDO <=15V/>=1A (9V/15V fast
++			 * charge); spec parse, fallback PDO2 (typical 9V). */
++			for (i = 0; i < num && i < 7; i++) {
++				u32 pdo = resp[2 + i * 4] |
++					  (resp[3 + i * 4] << 8) |
++					  (resp[4 + i * 4] << 16) |
++					  (resp[5 + i * 4] << 24);
++				u32 type = pdo >> 30;
++				u32 volt_mv = ((pdo >> 20) & 0x3ff) * 10;
++				u32 curr_ma = ((pdo >> 10) & 0x3ff) * 10;
++
++				if (!type && volt_mv >= 5000 && volt_mv <= 15000 &&
++				    curr_ma >= 1000 && volt_mv > best_mv) {
++					best_mv = volt_mv;
++					sel = i + 1;
++				}
++			}
++			if (!best_mv && num >= 2)
++				sel = 0x02;
++			dev_info(&m->i2c->dev, "PDO select %u best_mv=%u\n",
++				 sel, best_mv);
 +
 +			ret = t2s_muic_opcode_sync(m, MUIC_OP_SRCCAP_REQUEST, &sel, 1, resp);
 +			dev_info(&m->i2c->dev, "SRCCAP_REQUEST select ret %d result=0x%02x\n",
@@ -129286,10 +129712,21 @@ index 6d32c12fb..024bb0717 100644
  
  		if (runtime->info & SNDRV_PCM_INFO_MMAP)
 diff --git a/sound/soc/codecs/cs35l41-lib.c b/sound/soc/codecs/cs35l41-lib.c
-index b0fa80705..92e9c89b9 100644
+index b0fa80705..f00704512 100644
 --- a/sound/soc/codecs/cs35l41-lib.c
 +++ b/sound/soc/codecs/cs35l41-lib.c
-@@ -1215,6 +1215,51 @@ EXPORT_SYMBOL_GPL(cs35l41_safe_reset);
+@@ -737,6 +737,10 @@ static const struct cs35l41_otp_map_element_t cs35l41_otp_map_map[] = {
+ struct regmap_config cs35l41_regmap_i2c = {
+ 	.reg_bits = 32,
+ 	.val_bits = 32,
++	/* t2s: hsi2c bus FIFO times out on transfers >8B data (no DMA);
++	 * chunk raw DSP-window transfers (cs_dsp firmware load). */
++	.max_raw_read = 8,
++	.max_raw_write = 8,
+ 	.reg_stride = CS35L41_REGSTRIDE,
+ 	.reg_format_endian = REGMAP_ENDIAN_BIG,
+ 	.val_format_endian = REGMAP_ENDIAN_BIG,
+@@ -1215,6 +1219,51 @@ EXPORT_SYMBOL_GPL(cs35l41_safe_reset);
   * The current approach is to invoke cs35l41_mdsync_up() right after receiving
   * the PLL Lock interrupt, in the IRQ handler.
   */
@@ -129341,7 +129778,7 @@ index b0fa80705..92e9c89b9 100644
  int cs35l41_global_enable(struct device *dev, struct regmap *regmap, enum cs35l41_boost_type b_type,
  			  int enable, struct cs_dsp *dsp)
  {
-@@ -1270,7 +1315,7 @@ int cs35l41_global_enable(struct device *dev, struct regmap *regmap, enum cs35l4
+@@ -1270,7 +1319,7 @@ int cs35l41_global_enable(struct device *dev, struct regmap *regmap, enum cs35l4
  					int_status, int_status & pup_pdn_mask,
  					1000, 100000);
  		if (ret)
@@ -129350,7 +129787,7 @@ index b0fa80705..92e9c89b9 100644
  
  		/* Clear PUP/PDN status */
  		regmap_write(regmap, CS35L41_IRQ1_STATUS1, pup_pdn_mask);
-@@ -1283,11 +1328,22 @@ int cs35l41_global_enable(struct device *dev, struct regmap *regmap, enum cs35l4
+@@ -1283,11 +1332,22 @@ int cs35l41_global_enable(struct device *dev, struct regmap *regmap, enum cs35l4
  			return ret;
  		}
  
@@ -129394,16 +129831,47 @@ index b2a076706..599729a38 100644
  	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
  			   CS35L41_PLL_OPENLOOP_MASK,
  			   1 << CS35L41_PLL_OPENLOOP_SHIFT);
+diff --git a/sound/soc/codecs/wm_adsp.c b/sound/soc/codecs/wm_adsp.c
+index b8f3035af..aad3b941c 100644
+--- a/sound/soc/codecs/wm_adsp.c
++++ b/sound/soc/codecs/wm_adsp.c
+@@ -1012,6 +1012,8 @@ int wm_adsp_power_up(struct wm_adsp *dsp, bool load_firmware)
+ 	struct wm_adsp_fw_files fw = { 0 };
+ 	int ret = 0;
+ 
++	pr_emerg("T2SMARK wm_adsp_power_up enter load=%d name=%s\n", load_firmware,
++		 dsp->cs_dsp.name ? dsp->cs_dsp.name : "(null)");
+ 	if (load_firmware) {
+ 		ret = wm_adsp_request_firmware_files(dsp, &fw);
+ 		if (ret)
+@@ -1023,6 +1025,8 @@ int wm_adsp_power_up(struct wm_adsp *dsp, bool load_firmware)
+ 		goto err;
+ 	}
+ 
++	pr_emerg("T2SMARK wm_adsp_power_up fw_files_done ret=%d wmfw=%s\n", ret,
++		 fw.wmfw.filename ? fw.wmfw.filename : "(null)");
+ 	ret = cs_dsp_power_up(&dsp->cs_dsp,
+ 			      fw.wmfw.firmware, fw.wmfw.filename,
+ 			      fw.coeff.firmware, fw.coeff.filename,
 diff --git a/sound/soc/samsung/Kconfig b/sound/soc/samsung/Kconfig
-index ec7204f57..359de1537 100644
+index ec7204f57..6e466e880 100644
 --- a/sound/soc/samsung/Kconfig
 +++ b/sound/soc/samsung/Kconfig
-@@ -149,3 +149,13 @@ config SND_SOC_SAMSUNG_MIDAS_WM1811
+@@ -149,3 +149,22 @@ config SND_SOC_SAMSUNG_MIDAS_WM1811
  	  Say Y if you want to add support for SoC audio on the Midas boards.
  
  endif #SND_SOC_SAMSUNG
 +
 +source "sound/soc/samsung/abox/Kconfig"
++
++config SND_SOC_SAMSUNG_EXYNOS2100_ABOX
++	tristate "Exynos 2100 ABOX audio (firmware-less)"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	select MFD_SYSCON
++	select SND_SOC_CS35L41_I2C
++	help
++	  Plays PCM through the Exynos 2100 ABOX block (RDMA3 to UAIF2)
++	  without the ABOX Calliope firmware.
 +
 +config SND_SOC_EXYNOS2100_MADERA
 +	tristate "Samsung Exynos2100 Madera machine driver"
@@ -129413,16 +129881,18 @@ index ec7204f57..359de1537 100644
 +	help
 +	  Samsung Exynos2100 Madera/CS35L41 ASoC machine driver.
 diff --git a/sound/soc/samsung/Makefile b/sound/soc/samsung/Makefile
-index 8d5f09147..c6c93eaf9 100644
+index 8d5f09147..ebbea428c 100644
 --- a/sound/soc/samsung/Makefile
 +++ b/sound/soc/samsung/Makefile
-@@ -42,3 +42,6 @@ obj-$(CONFIG_SND_SOC_ARNDALE) += snd-soc-arndale.o
+@@ -42,3 +42,8 @@ obj-$(CONFIG_SND_SOC_ARNDALE) += snd-soc-arndale.o
  obj-$(CONFIG_SND_SOC_SAMSUNG_TM2_WM5110) += snd-soc-tm2-wm5110.o
  obj-$(CONFIG_SND_SOC_SAMSUNG_ARIES_WM8994) += snd-soc-aries-wm8994.o
  obj-$(CONFIG_SND_SOC_SAMSUNG_MIDAS_WM1811) += snd-soc-midas-wm1811.o
 +
 +obj-$(CONFIG_SND_SOC_SAMSUNG_ABOX) += abox/
 +obj-$(CONFIG_SND_SOC_EXYNOS2100_MADERA) += exynos2100_madera.o
++snd-soc-exynos2100-abox-y := exynos2100-abox.o
++obj-$(CONFIG_SND_SOC_SAMSUNG_EXYNOS2100_ABOX) += snd-soc-exynos2100-abox.o
 diff --git a/sound/soc/samsung/abox/Kconfig b/sound/soc/samsung/abox/Kconfig
 new file mode 100644
 index 000000000..746419862
@@ -129576,10 +130046,10 @@ index 000000000..30337ea30
 +GCOV_PROFILE_abox_cmpnt.o	:=y
 diff --git a/sound/soc/samsung/abox/abox.c b/sound/soc/samsung/abox/abox.c
 new file mode 100644
-index 000000000..3536ccae5
+index 000000000..83b238582
 --- /dev/null
 +++ b/sound/soc/samsung/abox/abox.c
-@@ -0,0 +1,4188 @@
+@@ -0,0 +1,4189 @@
 +/* sound/soc/samsung/abox/abox.c
 + *
 + * ALSA SoC Audio Layer - Samsung Abox driver
@@ -133762,6 +134232,7 @@ index 000000000..3536ccae5
 +MODULE_DESCRIPTION("Samsung ASoC A-Box Driver");
 +MODULE_ALIAS("platform:abox");
 +MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
 +
 +#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
 +#ifdef CONFIG_ABOX_TEST
@@ -155321,10 +155792,10 @@ index 000000000..d72cfe04d
 +}
 diff --git a/sound/soc/samsung/abox/abox_core.c b/sound/soc/samsung/abox/abox_core.c
 new file mode 100644
-index 000000000..b4ee4340f
+index 000000000..85cf5b991
 --- /dev/null
 +++ b/sound/soc/samsung/abox/abox_core.c
-@@ -0,0 +1,774 @@
+@@ -0,0 +1,777 @@
 +/* sound/soc/samsung/abox/abox_core.c
 + *
 + * ALSA SoC Audio Layer - Samsung Abox Core driver
@@ -155906,7 +156377,10 @@ index 000000000..b4ee4340f
 +		 * patch undef handler entry (SRAM 0xbe30) to capture
 +		 * LR/SPSR/CPSR into r0/r1/r2 and spin. Read via GPR window
 +		 * at 0x18c55000 after the fault to get the exact trapping
-+		 * instruction PC (r0-4). */
++		 * instruction PC (r0-4). KEPT (vs stock handler): with the
++		 * stock handler the DSP continues into garbage and the
++		 * AP mailbox wedges the kernel on PCM open; spinning the
++		 * DSP core keeps every AP IPC bounded (timeout -> EIO). */
 +		writel(0xe1a0000e, data->sram_base + 0xbe30); /* mov r0, lr */
 +		writel(0xe14f1000, data->sram_base + 0xbe34); /* mrs r1, spsr */
 +		writel(0xe10f2000, data->sram_base + 0xbe38); /* mrs r2, cpsr */
@@ -186892,6 +187366,818 @@ index 000000000..4b929c2c7
 +	iounmap(b);
 +}
 +#endif
+diff --git a/sound/soc/samsung/exynos2100-abox.c b/sound/soc/samsung/exynos2100-abox.c
+new file mode 100644
+index 000000000..ade807ae8
+--- /dev/null
++++ b/sound/soc/samsung/exynos2100-abox.c
+@@ -0,0 +1,806 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// Exynos2100 ABOX audio, driven without its Calliope firmware.
++// Adapted from beyond0lte's exynos9820-abox.c (tannerbruhn) to the
++// E2100 ABOX v3.1.1 register map: RDMA3 -> ASRC7 -> MIXP -> SIFS0 ->
++// UAIF2 (the stock playback route, values from a stock SFR dump).
++// The CA32 cores are never started; the AP programs the hardware
++// path directly. Playback only for now (48 kHz, S32, 2-4 ch).
++
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/hrtimer.h>
++#include <linux/iopoll.h>
++#include <linux/io.h>
++#include <linux/iommu.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <sound/dmaengine_pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/cs35l41.h>
++
++#include <linux/fcntl.h>
++#include <linux/fs.h>
++static void t2s_mark(const char *s)
++{
++	struct file *f = filp_open("/root/probe-mark.log", O_WRONLY|O_CREAT|O_APPEND, 0644);
++	loff_t pos;
++	if (IS_ERR(f))
++		return;
++	pos = f->f_pos;
++	kernel_write(f, s, strlen(s), &pos);
++	kernel_write(f, "\n", 1, &pos);
++	vfs_fsync(f, 0);
++	filp_close(f, NULL);
++}
++
++/* CMU_AUD */
++#define CMU_MUX_UAIF2		0x1014
++#define CMU_DIV_UAIF2		0x1834
++#define CMU_DIV_BUSY		BIT(16)
++#define CMU_QCH_SMMU_S1		0x3068
++#define CMU_QCH_SMMU_S2		0x306c
++#define AUDIF_RATE		393216000UL	/* PLL 1179.648M / 3, S-Boot */
++
++/* ABOX SFR (v3.1.1) */
++#define ABOX_SYSPOWER_CTRL	0x0010
++#define ABOX_SYSPOWER_STATUS	0x0014
++#define ABOX_DYN_CLOCK_OFF	0x0030
++#define ABOX_DYN_CLOCK_OFF1	0x0034
++#define ABOX_QCHANNEL_DISABLE	0x0048
++#define ABOX_ROUTE_CTRL0	0x0060
++#define ABOX_SPUS_FC0		0x0200
++#define ABOX_SPUS_FC3REG	0x0204
++#define ABOX_SPUS_TUNE_SEL	0x0254
++#define ABOX_SPUS_MIXP_FORMAT	0x0260
++#define ABOX_SPUS_SIFS_CH0	0x0264
++#define ABOX_SPUS_ASRC_ID0	0x0280
++#define ABOX_SPUS_SIFS_CNT0	0x02a0
++#define ABOX_SPUS_LATENCY0	0x02d0
++#define ABOX_SBANK_RDMA		0x0300
++#define ABOX_SBANK_ASRC		0x0340
++#define ABOX_AUDEN_SYNC0	0x0800
++#define ABOX_UAIF2_CTRL0	0x0c20
++#define ABOX_UAIF2_CTRL1	0x0c24
++#define ABOX_UAIF2_STATUS	0x0c2c
++#define ABOX_RDMA3		0x1300
++#define ABOX_SPUS_ASRC7		0x2700
++
++#define DMA_CTRL0		0x00
++#define DMA_ENABLE		BIT(0)
++#define DMA_BUF_UPDATE		BIT(5)
++#define DMA_FORMAT		GENMASK(12, 8)
++#define DMA_BURST_LEN		GENMASK(22, 19)
++#define DMA_BUF_STR		0x08
++#define DMA_BUF_END		0x0c
++#define DMA_BUF_OFFSET		0x10
++#define DMA_STR_POINT		0x14
++#define DMA_VOL_FACTOR		0x18
++#define DMA_BIT_CTRL		0x24
++#define DMA_STATUS		0x30
++#define DMA_PROGRESS		BIT(31)
++
++#define PMU_PAD_RET_AUD		0x18a0
++#define PMU_PAD_RET_RELEASE	BIT(11)
++
++#define ABOX_BUFFER_BYTES	(256 * 1024)
++#define IOVA_RDMA3_BUF		0x80884000UL
++
++static const u32 sbank_rdma[12] = {
++	0x02000000, 0x02000200, 0x02000400, 0x00800600,
++	0x02000800, 0x02000a00, 0x02000c00, 0x02000e00,
++	0x02001000, 0x02001200, 0x02001400, 0x02001600,
++};
++static const u32 sbank_asrc[8] = {
++	0x03401800, 0x02201b40, 0x02201d60, 0x01901f80,
++	0x03402200, 0x02202540, 0x02202760, 0x01902980,
++};
++static const struct { u32 off; u32 val; } sbank_mixp[] = {
++	{ 0x0380, 0x00802c00 }, { 0x0390, 0x00802c80 }, { 0x0394, 0x00802d00 },
++	{ 0x03a0, 0x00802e00 }, { 0x03a4, 0x00802e80 }, { 0x03b0, 0x00802f00 },
++	{ 0x03b4, 0x00802f80 }, { 0x03c0, 0x00803000 }, { 0x03c4, 0x00803080 },
++	{ 0x03d0, 0x00803100 }, { 0x03d4, 0x00803180 },
++};
++
++struct abox {
++	struct device *dev;
++	void __iomem *sfr;
++	void __iomem *cmu;
++	struct regmap *pmu;
++	struct pinctrl *pinctrl;
++	struct pinctrl_state *pins_active;
++	struct pinctrl_state *pins_idle;
++	struct iommu_domain *domain;
++	unsigned int fmt;
++	/* playback stream state */
++	struct snd_pcm_substream *substream;
++	struct hrtimer timer;
++	ktime_t period;
++	unsigned int sw_pos;
++	bool hw_pos;
++	unsigned int format;
++	dma_addr_t iova;
++	size_t mapped;
++	bool mapped_done;
++	bool hw_inited;
++};
++
++static inline u32 abox_readl(struct abox *abox, u32 reg)
++{
++	return readl(abox->sfr + reg);
++}
++
++static inline void abox_writel(struct abox *abox, u32 reg, u32 val)
++{
++	writel(val, abox->sfr + reg);
++}
++
++static void abox_update(struct abox *abox, u32 reg, u32 mask, u32 val)
++{
++	abox_writel(abox, reg, (abox_readl(abox, reg) & ~mask) | (val & mask));
++}
++
++static int abox_cmu_div(struct abox *abox, u32 reg, u32 ratio)
++{
++	u32 val;
++
++	writel(ratio, abox->cmu + reg);
++	return readl_poll_timeout_atomic(abox->cmu + reg, val,
++					 !(val & CMU_DIV_BUSY), 1, 10000);
++}
++
++static int abox_hw_init(struct abox *abox)
++{
++	u32 val;
++	pr_emerg("T2SMARK hw_init enter\n");
++	int i, ret;
++
++	/* UAIF2 BCLK parent from AUDIF (mux 0 = DIV_UAIF2 path) */
++	writel(0, abox->cmu + CMU_MUX_UAIF2);
++
++	/* pins are selected in uaif hw_params (stream time): selecting at
++	 * probe/resume-early can stall if PERIC1 pinctrl clock is gated. */
++
++	/* AUD pads held in retention after domain power-on */
++	ret = regmap_update_bits(abox->pmu, PMU_PAD_RET_AUD,
++				 PMU_PAD_RET_RELEASE, PMU_PAD_RET_RELEASE);
++	pr_emerg("T2SMARK hw_init pad done\n");
++	if (ret)
++		dev_warn(abox->dev, "pad retention release failed %d\n", ret);
++
++	pr_emerg("T2SMARK hw_init pre-syspower\n");
++	abox_writel(abox, ABOX_SYSPOWER_CTRL, 1);
++	ret = readl_poll_timeout(abox->sfr + ABOX_SYSPOWER_STATUS, val,
++				 val & 1, 10, 100000);
++	if (ret) {
++		dev_err(abox->dev, "SYSPOWER did not come up\n");
++		return ret;
++	}
++
++	abox_writel(abox, ABOX_DYN_CLOCK_OFF, 6);
++	abox_writel(abox, ABOX_DYN_CLOCK_OFF1, 0x10000000);
++
++	pr_emerg("T2SMARK hw_init syspower up, sbanks\n");
++	for (i = 0; i < ARRAY_SIZE(sbank_rdma); i++)
++		abox_writel(abox, ABOX_SBANK_RDMA + 4 * i, sbank_rdma[i]);
++	for (i = 0; i < ARRAY_SIZE(sbank_asrc); i++)
++		abox_writel(abox, ABOX_SBANK_ASRC + 4 * i, sbank_asrc[i]);
++	for (i = 0; i < ARRAY_SIZE(sbank_mixp); i++)
++		abox_writel(abox, sbank_mixp[i].off, sbank_mixp[i].val);
++
++	/* RDMA3 -> ASRC7 -> MIXP -> SIFS0 -> UAIF2 (stock routing) */
++	abox_writel(abox, ABOX_SPUS_FC3REG, 0x00030000);	/* FC3 lane */
++	abox_writel(abox, ABOX_SPUS_TUNE_SEL, 0x0f0f0f0f);
++	abox_writel(abox, ABOX_SPUS_MIXP_FORMAT, 0x001b001b);
++	abox_writel(abox, ABOX_SPUS_SIFS_CH0, 0x00000003);
++	abox_writel(abox, ABOX_SPUS_ASRC_ID0, 0x07020100);
++	abox_writel(abox, ABOX_SPUS_ASRC_ID0 + 4, 0x03060504);
++	abox_writel(abox, ABOX_SPUS_ASRC_ID0 + 8, 0x0f0f0f0f);
++	abox_writel(abox, ABOX_SPUS_SIFS_CNT0, 0);
++	abox_writel(abox, ABOX_SPUS_LATENCY0, 0x00000040);
++	abox_writel(abox, ABOX_SPUS_LATENCY0 + 4, 0x01010101);
++	abox_writel(abox, ABOX_SPUS_LATENCY0 + 8, 0x01010101);
++	abox_writel(abox, ABOX_SPUS_LATENCY0 + 12, 0x01010101);
++	abox_writel(abox, ABOX_AUDEN_SYNC0, 1);
++	abox_writel(abox, ABOX_AUDEN_SYNC0 + 0x10, 1);
++	abox_writel(abox, ABOX_AUDEN_SYNC0 + 0x20, 1);
++	/* SPUS ASRC7 */
++	abox_writel(abox, ABOX_SPUS_ASRC7 + 0x00, 0x0ff000fc);
++	abox_writel(abox, ABOX_SPUS_ASRC7 + 0x10, 0x00010000);
++	abox_writel(abox, ABOX_SPUS_ASRC7 + 0x14, 0x00000ccc);
++	abox_writel(abox, ABOX_SPUS_ASRC7 + 0x18, 0x00010000);
++	abox_writel(abox, ABOX_SPUS_ASRC7 + 0x1c, 0x00000ccc);
++	pr_emerg("T2SMARK hw_init route\n");
++	/* UAIF2 SPK <- SIFS0 (1) */
++	abox_update(abox, ABOX_ROUTE_CTRL0, 0xfU << 16, 1U << 16);
++
++	return 0;
++}
++
++static int abox_runtime_resume(struct device *dev)
++{
++	struct abox *abox = dev_get_drvdata(dev);
++
++	return abox_hw_init(abox);
++}
++
++static int abox_runtime_suspend(struct device *dev)
++{
++	struct abox *abox = dev_get_drvdata(dev);
++
++	pinctrl_select_state(abox->pinctrl, abox->pins_idle);
++	abox_writel(abox, ABOX_SYSPOWER_CTRL, 0);
++	return 0;
++}
++
++/* UAIF2 DAI: amps bus, ABOX provides clocks (DSP_A, NB_NF on this board) */
++
++static int abox_uaif_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	struct abox *abox = snd_soc_dai_get_drvdata(dai);
++
++	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
++	case SND_SOC_DAIFMT_DSP_A:
++	case SND_SOC_DAIFMT_I2S:
++		break;
++	default:
++		return -EINVAL;
++	}
++	switch (fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) {
++	case SND_SOC_DAIFMT_CBC_CFC:
++		break;
++	default:
++		return -EINVAL;
++	}
++	abox->fmt = fmt;
++	return 0;
++}
++
++static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
++			       struct snd_pcm_hw_params *params,
++			       struct snd_soc_dai *dai)
++{
++	struct abox *abox = snd_soc_dai_get_drvdata(dai);
++	unsigned int ch = params_channels(params);
++	unsigned int width = params_physical_width(params);
++	unsigned long bclk = params_rate(params) * ch * width;
++	unsigned int code, ratio;
++	u32 ctrl1;
++	int ret;
++
++	switch (width) {
++	case 16:
++		code = 1;
++		break;
++	case 24:
++		code = 2;
++		break;
++	case 32:
++		code = 3;
++		break;
++	default:
++		return -EINVAL;
++	}
++	if (AUDIF_RATE % bclk)
++		return -EINVAL;
++	ratio = AUDIF_RATE / bclk - 1;
++	ret = abox_cmu_div(abox, CMU_DIV_UAIF2, ratio);
++	if (ret)
++		return ret;
++
++	ret = pinctrl_select_state(abox->pinctrl, abox->pins_active);
++	if (ret)
++		return ret;
++	ctrl1 = FIELD_PREP(GENMASK(28, 24), (ch - 1) | (code << 3)) |
++		FIELD_PREP(GENMASK(20, 18), ch - 1) |
++		FIELD_PREP(GENMASK(17, 12), width - 1);
++	if ((abox->fmt & SND_SOC_DAIFMT_FORMAT_MASK) == SND_SOC_DAIFMT_DSP_A)
++		ctrl1 |= BIT(22) | FIELD_PREP(GENMASK(11, 6), width - 1) |
++			 FIELD_PREP(GENMASK(5, 0), width - 1);
++	switch (abox->fmt & SND_SOC_DAIFMT_INV_MASK) {
++	case SND_SOC_DAIFMT_NB_NF:
++		ctrl1 |= BIT(23);	/* BCLK polarity (stock E2100) */
++		break;
++	case SND_SOC_DAIFMT_IB_NF:
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	pr_emerg("T2SMARK uaif_hw_params ctrl1=%#x\n", ctrl1);
++	abox_writel(abox, ABOX_UAIF2_CTRL1, ctrl1);
++	abox_writel(abox, ABOX_UAIF2_CTRL0, 0x01880014);
++	abox_writel(abox, ABOX_SPUS_SIFS_CNT0, 0);
++	/* QCH: ungate UAIF2 BCLK (bit 4) */
++	abox_update(abox, ABOX_QCHANNEL_DISABLE, BIT(4), BIT(4));
++	return 0;
++}
++
++static int abox_uaif_trigger(struct snd_pcm_substream *substream, int cmd,
++			     struct snd_soc_dai *dai)
++{
++	struct abox *abox = snd_soc_dai_get_drvdata(dai);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		abox_update(abox, ABOX_UAIF2_CTRL0, BIT(0), BIT(0));
++		return 0;
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		abox_update(abox, ABOX_UAIF2_CTRL0, BIT(0), 0);
++		return 0;
++	}
++	return -EINVAL;
++}
++
++static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
++			       struct snd_soc_dai *dai)
++{
++	struct abox *abox = snd_soc_dai_get_drvdata(dai);
++
++	abox_update(abox, ABOX_QCHANNEL_DISABLE, BIT(4), 0);
++}
++
++static const struct snd_soc_dai_ops abox_uaif2_ops = {
++	.set_fmt	= abox_uaif_set_fmt,
++	.hw_params	= abox_uaif_hw_params,
++	.trigger	= abox_uaif_trigger,
++	.shutdown	= abox_uaif_shutdown,
++};
++
++static struct snd_soc_dai_driver abox_dais[] = {
++	{
++		.name = "exynos2100-abuaif2",
++		.id = 2,
++		.playback = {
++			.stream_name = "UAIF2 Playback",
++			.channels_min = 2,
++			.channels_max = 4,
++			.rates = SNDRV_PCM_RATE_48000,
++			.formats = SNDRV_PCM_FMTBIT_S32_LE,
++		},
++		.ops = &abox_uaif2_ops,
++	},
++};
++
++/* PCM component (RDMA3 playback) */
++
++static const struct snd_pcm_hardware abox_pcm_hw = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
++		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
++	.formats = SNDRV_PCM_FMTBIT_S32_LE,
++	.rates = SNDRV_PCM_RATE_48000,
++	.rate_min = 48000,
++	.rate_max = 48000,
++	.channels_min = 2,
++	.channels_max = 4,
++	.buffer_bytes_max = ABOX_BUFFER_BYTES,
++	.period_bytes_min = 1024,
++	.period_bytes_max = ABOX_BUFFER_BYTES / 2,
++	.periods_min = 2,
++	.periods_max = 32,
++};
++
++static enum hrtimer_restart abox_period_timer(struct hrtimer *timer)
++{
++	struct abox *abox = container_of(timer, struct abox, timer);
++	struct snd_pcm_substream *substream = READ_ONCE(abox->substream);
++
++	if (!substream)
++		return HRTIMER_NORESTART;
++
++	abox->sw_pos += snd_pcm_lib_period_bytes(substream);
++	abox->sw_pos %= snd_pcm_lib_buffer_bytes(substream);
++	snd_pcm_period_elapsed(substream);
++	hrtimer_forward_now(timer, abox->period);
++	return HRTIMER_RESTART;
++}
++
++static int abox_pcm_open(struct snd_soc_component *component,
++			 struct snd_pcm_substream *substream)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	pr_emerg("T2SMARK pcm_open enter\n");
++	if (!abox->hw_inited) {
++		ret = abox_hw_init(abox);
++		pr_emerg("T2SMARK pcm_open hw_init ret=%d\n", ret);
++		if (ret)
++			return ret;
++		abox->hw_inited = true;
++	}
++
++	snd_soc_set_runtime_hwparams(substream, &abox_pcm_hw);
++	snd_pcm_hw_constraint_step(substream->runtime, 0,
++				   SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 64);
++	snd_pcm_hw_constraint_step(substream->runtime, 0,
++				   SNDRV_PCM_HW_PARAM_BUFFER_BYTES, 64);
++	return 0;
++}
++
++static int abox_pcm_close(struct snd_soc_component *component,
++			  struct snd_pcm_substream *substream)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++
++	return 0;
++}
++
++static int abox_pcm_hw_params(struct snd_soc_component *component,
++			      struct snd_pcm_substream *substream,
++			      struct snd_pcm_hw_params *params)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++
++	abox->format = (params_channels(params) - 1) |
++		       ((params_physical_width(params) / 8 - 1) << 3);
++	abox->period = ns_to_ktime(div_u64((u64)NSEC_PER_SEC *
++					   params_period_size(params),
++					   params_rate(params)));
++	return 0;
++}
++
++static int abox_pcm_hw_free(struct snd_soc_component *component,
++			    struct snd_pcm_substream *substream)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++
++	if (abox->mapped) {
++		iommu_unmap(abox->domain, abox->iova, abox->mapped);
++		abox->mapped = 0;
++	}
++	return 0;
++}
++
++static int abox_pcm_prepare(struct snd_soc_component *component,
++			    struct snd_pcm_substream *substream)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	dma_addr_t addr = runtime->dma_addr;
++	size_t bytes = snd_pcm_lib_buffer_bytes(substream);
++	int ret;
++
++	pr_emerg("T2SMARK pcm_prepare enter\n");
++	abox->sw_pos = 0;
++	abox->hw_pos = false;
++	if (abox->domain) {
++		size_t map = PAGE_ALIGN(bytes);
++
++		if (abox->mapped)
++			iommu_unmap(abox->domain, abox->iova, abox->mapped);
++		abox->mapped = 0;
++		abox->iova = IOVA_RDMA3_BUF;
++		ret = iommu_map(abox->domain, abox->iova, addr, map,
++				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
++		if (ret)
++			return ret;
++		abox->mapped = map;
++		addr = abox->iova;
++	}
++
++	abox_writel(abox, ABOX_RDMA3 + DMA_CTRL0,
++		    FIELD_PREP(DMA_BURST_LEN, 8) |
++		    FIELD_PREP(DMA_FORMAT, abox->format) | DMA_BUF_UPDATE);
++	abox_writel(abox, ABOX_RDMA3 + DMA_BUF_STR, lower_32_bits(addr));
++	abox_writel(abox, ABOX_RDMA3 + DMA_BUF_END, lower_32_bits(addr + bytes));
++	abox_writel(abox, ABOX_RDMA3 + DMA_BUF_OFFSET,
++		    snd_pcm_lib_period_bytes(substream));
++	abox_writel(abox, ABOX_RDMA3 + DMA_STR_POINT, lower_32_bits(addr));
++	abox_writel(abox, ABOX_RDMA3 + DMA_VOL_FACTOR, 0x800000);
++	abox_writel(abox, ABOX_RDMA3 + DMA_BIT_CTRL, 0x00030000);
++	return 0;
++}
++
++static int abox_pcm_trigger(struct snd_soc_component *component,
++			    struct snd_pcm_substream *substream, int cmd)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++	u32 val;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		WRITE_ONCE(abox->substream, substream);
++		abox_writel(abox, ABOX_RDMA3 + DMA_CTRL0,
++			    abox_readl(abox, ABOX_RDMA3 + DMA_CTRL0) | DMA_ENABLE);
++		hrtimer_start(&abox->timer, abox->period, HRTIMER_MODE_REL);
++		return 0;
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		hrtimer_try_to_cancel(&abox->timer);
++		WRITE_ONCE(abox->substream, NULL);
++		abox_writel(abox, ABOX_RDMA3 + DMA_CTRL0,
++			    abox_readl(abox, ABOX_RDMA3 + DMA_CTRL0) & ~DMA_ENABLE);
++		readl_poll_timeout_atomic(abox->sfr + ABOX_RDMA3 + DMA_STATUS, val,
++					  !(val & DMA_PROGRESS), 10, 40000);
++		return 0;
++	}
++	return -EINVAL;
++}
++
++static snd_pcm_uframes_t abox_pcm_pointer(struct snd_soc_component *component,
++					  struct snd_pcm_substream *substream)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	u32 status = abox_readl(abox, ABOX_RDMA3 + DMA_STATUS);
++	unsigned int pos;
++
++	if (abox->hw_pos || (status & DMA_PROGRESS)) {
++		ssize_t offset, count, buffer_bytes, period_bytes;
++
++		abox->hw_pos = true;
++		buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
++		period_bytes = snd_pcm_lib_period_bytes(substream);
++		/* v3.1.1: OFFSET bits27:20 in period units, CNT bits19:0 bytes */
++		offset = ((status >> 20) & 0xff) * period_bytes;
++		count = (period_bytes > 0x100000) ? 0 : (status & 0xfffff);
++		while ((offset % period_bytes) && buffer_bytes >= 0) {
++			buffer_bytes -= period_bytes;
++			if ((buffer_bytes & offset) == offset)
++				offset = buffer_bytes;
++		}
++		pos = (offset + count) % snd_pcm_lib_buffer_bytes(substream);
++	} else {
++		pos = abox->sw_pos;
++	}
++	return bytes_to_frames(runtime, pos);
++}
++
++static int abox_pcm_copy(struct snd_soc_component *component,
++			 struct snd_pcm_substream *substream, int channel,
++			 unsigned long pos, struct iov_iter *iter,
++			 unsigned long bytes)
++{
++	void *buf = substream->runtime->dma_area + pos;
++
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
++		return copy_to_iter(buf, bytes, iter) == bytes ? 0 : -EFAULT;
++	return copy_from_iter(buf, bytes, iter) == bytes ? 0 : -EFAULT;
++}
++
++static int abox_pcm_new(struct snd_soc_component *component,
++			struct snd_soc_pcm_runtime *rtd)
++{
++	struct abox *abox = snd_soc_component_get_drvdata(component);
++
++	/* With SysMMU_AUD in use, abox->dev belongs to an unmanaged domain
++	 * the DMA API knows nothing about: allocate against the card and
++	 * map the buffer at the stock IOVA in prepare. */
++	snd_pcm_set_managed_buffer_all(rtd->pcm, SNDRV_DMA_TYPE_DEV,
++				       abox->domain ? rtd->card->dev : abox->dev,
++				       ABOX_BUFFER_BYTES, ABOX_BUFFER_BYTES);
++	return 0;
++}
++
++static const struct snd_soc_component_driver abox_component = {
++	.name		= "exynos2100-abox",
++	.open		= abox_pcm_open,
++	.close		= abox_pcm_close,
++	.hw_params	= abox_pcm_hw_params,
++	.hw_free	= abox_pcm_hw_free,
++	.prepare	= abox_pcm_prepare,
++	.trigger	= abox_pcm_trigger,
++	.pointer	= abox_pcm_pointer,
++	.copy		= abox_pcm_copy,
++	.pcm_new	= abox_pcm_new,
++};
++
++/* Machine driver (in the same probe) */
++
++static int abox_amp_hw_params(struct snd_pcm_substream *substream,
++			      struct snd_pcm_hw_params *params)
++{
++	unsigned int bclk = params_rate(params) * params_channels(params) *
++			    params_physical_width(params);
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *dai;
++	unsigned int slot;
++	int i, ret;
++
++	for_each_rtd_codec_dais(rtd, i, dai) {
++		/* codec 0 = amp_bot (slot 1), codec 1 = amp_top (slot 0) */
++		slot = i == 0 ? 1 : 0;
++		ret = snd_soc_component_set_sysclk(dai->component,
++						   CS35L41_CLKID_SCLK, 0, bclk,
++						   SND_SOC_CLOCK_IN);
++		ret = ret ?: snd_soc_dai_set_sysclk(dai, CS35L41_CLKID_SCLK,
++						    bclk, SND_SOC_CLOCK_IN);
++		ret = ret ?: snd_soc_dai_set_channel_map(dai, 0, NULL, 1, &slot);
++		if (ret) {
++			dev_err(rtd->dev, "amp %d clock/slot setup: %d\n", i, ret);
++			return ret;
++		}
++	}
++	return 0;
++}
++
++static const struct snd_soc_ops abox_amp_ops = {
++	.hw_params = abox_amp_hw_params,
++};
++
++SND_SOC_DAILINK_DEFS(speaker,
++	DAILINK_COMP_ARRAY(COMP_CPU("exynos2100-abuaif2")),
++	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "cs35l41-pcm"),
++			   COMP_CODEC(NULL, "cs35l41-pcm")),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++static const struct snd_soc_dapm_route abox_routes[] = {
++	{ "Speaker", NULL, "AMP_BOT SPK" },
++	{ "Speaker", NULL, "AMP_TOP SPK" },
++};
++
++static const struct snd_soc_dapm_widget abox_widgets[] = {
++	SND_SOC_DAPM_SPK("Speaker", NULL),
++};
++
++static struct snd_soc_dai_link abox_card_links[] = {
++	{
++		.name = "Speaker",
++		.stream_name = "Speaker",
++		/* board: dsp_a, ABOX provides BCLK/FS (stock polarity) */
++		.dai_fmt = SND_SOC_DAIFMT_DSP_A | SND_SOC_DAIFMT_NB_NF |
++			   SND_SOC_DAIFMT_CBC_CFC,
++		.playback_only = 1,
++		.ops = &abox_amp_ops,
++		SND_SOC_DAILINK_REG(speaker),
++	},
++};
++
++static struct snd_soc_card abox_card = {
++	.name = "Exynos2100 ABOX",
++	.owner = THIS_MODULE,
++	.dai_link = abox_card_links,
++	.num_links = ARRAY_SIZE(abox_card_links),
++	.dapm_widgets = abox_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(abox_widgets),
++	.dapm_routes = abox_routes,
++	.num_dapm_routes = ARRAY_SIZE(abox_routes),
++};
++
++static int abox_probe(struct platform_device *pdev)
++{
++	pr_emerg("T2SMARK probe enter\n");
++	struct device *dev = &pdev->dev;
++	struct abox *abox;
++	int ret;
++
++	abox = devm_kzalloc(dev, sizeof(*abox), GFP_KERNEL);
++	if (!abox)
++		return -ENOMEM;
++	abox->dev = dev;
++	platform_set_drvdata(pdev, abox);
++
++	abox->sfr = devm_platform_ioremap_resource_byname(pdev, "sfr");
++	if (IS_ERR(abox->sfr))
++		return PTR_ERR(abox->sfr);
++	abox->cmu = devm_platform_ioremap_resource_byname(pdev, "cmu");
++	if (IS_ERR(abox->cmu))
++		return PTR_ERR(abox->cmu);
++
++	pr_emerg("T2SMARK probe after ioremap\n");
++	abox->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
++						    "samsung,pmu-syscon");
++	if (IS_ERR(abox->pmu))
++		return dev_err_probe(dev, PTR_ERR(abox->pmu), "no PMU syscon\n");
++
++	abox->pinctrl = devm_pinctrl_get(dev);
++	pr_emerg("T2SMARK probe after pmu+pinctrl\n");
++	if (IS_ERR(abox->pinctrl))
++		return dev_err_probe(dev, PTR_ERR(abox->pinctrl), "no pinctrl\n");
++	abox->pins_active = pinctrl_lookup_state(abox->pinctrl, "active");
++	if (IS_ERR(abox->pins_active))
++		return dev_err_probe(dev, PTR_ERR(abox->pins_active),
++				     "no active pin state\n");
++	abox->pins_idle = pinctrl_lookup_state(abox->pinctrl, "idle");
++	if (IS_ERR(abox->pins_idle))
++		return dev_err_probe(dev, PTR_ERR(abox->pins_idle),
++				     "no idle pin state\n");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	hrtimer_setup(&abox->timer, abox_period_timer, CLOCK_MONOTONIC,
++		      HRTIMER_MODE_REL);
++
++	/* Ungate sysmmu_aud QCH clocks before attaching the domain:
++	 * the block is gated at EL2/PMU level until S2MPU opens AUD,
++	 * QCH_ENABLE must be set or __sysmmu_enable stalls. */
++	writel(readl(abox->cmu + CMU_QCH_SMMU_S1) | 3U, abox->cmu + CMU_QCH_SMMU_S1);
++	writel(readl(abox->cmu + CMU_QCH_SMMU_S2) | 3U, abox->cmu + CMU_QCH_SMMU_S2);
++
++	if (device_iommu_mapped(dev)) {
++	pr_emerg("T2SMARK probe pre-iommu\n");
++		abox->domain = iommu_paging_domain_alloc(dev);
++		if (IS_ERR(abox->domain)) {
++			ret = PTR_ERR(abox->domain);
++			abox->domain = NULL;
++			return dev_err_probe(dev, ret, "no IOMMU domain\n");
++		}
++		ret = iommu_attach_device(abox->domain, dev);
++		if (ret) {
++			iommu_domain_free(abox->domain);
++			abox->domain = NULL;
++			return dev_err_probe(dev, ret, "IOMMU attach failed\n");
++		}
++		dev_info(dev, "SysMMU_AUD domain attached\n");
++	} else {
++		dev_warn(dev, "no IOMMU mapped, using physical DMA addresses\n");
++	}
++
++	/* No runtime PM: AUD domain stays powered (pd_ignore_unused);
++	 * hw_init runs lazily at first stream open. Autosuspend firing
++	 * pinctrl idle-select early in boot wedged the box. */
++	ret = 0;
++
++	pr_emerg("T2SMARK probe pre-component\n");
++	ret = devm_snd_soc_register_component(dev, &abox_component, abox_dais,
++					      ARRAY_SIZE(abox_dais));
++	pr_emerg("T2SMARK probe post-component ret=%d\n", ret);
++	if (ret)
++		return ret;
++
++	/* Card: link our DAI to the two CS35L41 amps from DT */
++	{
++		struct snd_soc_dai_link *spk = &abox_card_links[0];
++		int i;
++
++		spk->cpus->of_node = dev->of_node;
++		spk->platforms->of_node = dev->of_node;
++		for (i = 0; i < spk->num_codecs; i++) {
++			spk->codecs[i].of_node = of_parse_phandle(dev->of_node,
++								  "samsung,speaker-amps", i);
++			if (!spk->codecs[i].of_node) {
++				dev_warn(dev, "missing speaker-amps %d\n", i);
++				spk->num_codecs = i;
++				break;
++			}
++		}
++		abox_card.dev = dev;
++		pr_emerg("T2SMARK probe pre-card\n");
++		ret = devm_snd_soc_register_card(dev, &abox_card);
++		pr_emerg("T2SMARK probe post-card ret=%d\n", ret);
++		if (ret)
++			dev_warn(dev, "card register failed %d (component only)\n", ret);
++	}
++
++	return 0;
++}
++
++static const struct dev_pm_ops abox_pm_ops = {
++	RUNTIME_PM_OPS(abox_runtime_suspend, abox_runtime_resume, NULL)
++};
++
++static const struct of_device_id abox_of_match[] = {
++	{ .compatible = "samsung,exynos2100-abox" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, abox_of_match);
++
++static struct platform_driver abox_driver = {
++	.driver = {
++		.name = "exynos2100-abox",
++		.of_match_table = abox_of_match,
++		/* no pm ops: suspend targets are masked on t2s */
++	},
++	.probe = abox_probe,
++};
++module_platform_driver(abox_driver);
++
++MODULE_DESCRIPTION("Exynos2100 ABOX audio (firmware-less RDMA3/UAIF2)");
++MODULE_LICENSE("GPL");
 diff --git a/sound/soc/samsung/exynos2100_madera.c b/sound/soc/samsung/exynos2100_madera.c
 new file mode 100644
 index 000000000..03dc8851b

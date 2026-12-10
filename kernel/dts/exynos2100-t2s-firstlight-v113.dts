@@ -181,7 +181,7 @@
 		/* v89: all CPUs (v87's maxcpus=1 was a kexec-only workaround; the park
 		 * patch in arch/arm64/kernel/smp.c is the dormant hotplug safety net),
 		 * quiet console so the boot is not buried in systemd/udev debug spam (#85). */
-		bootargs = "console=tty0 loglevel=4 panic=0 oops=panic clk_ignore_unused pd_ignore_unused abox_tplg.defer=1 systemd.mask=alsa-restore.service systemd.mask=alsa-state.service firmware_class.path=/usr/lib/firmware log_buf_len=4M";
+		bootargs = "console=tty0 loglevel=4 panic=0 oops=panic clk_ignore_unused pd_ignore_unused abox_tplg.defer=1 systemd.mask=alsa-restore.service systemd.mask=alsa-state.service systemd.mask=pipewire.service systemd.mask=pipewire-pulse.service systemd.mask=wireplumber.service firmware_class.path=/usr/lib/firmware log_buf_len=4M";
 
 		/* [LIVE] bootloader framebuffer address from cmdline s3cfb.bootloaderfb */
 		framebuffer0: framebuffer@fa000000 {
@@ -2130,6 +2130,11 @@ tsp_attn_irq: tsp-attn-irq {
 		pdma0: dma-controller@1a510000 {
 			compatible = "arm,pl330", "arm,primecell";
 			reg = <0x0 0x1a510000 0x0 0x1000>;
+			dma-arwrapper = <0x1a514400 0x1a514420 0x1a514440 0x1a514460 0x1a514480 0x1a5144a0 0x1a5144c0 0x1a5144e0>;
+			dma-awwrapper = <0x1a514404 0x1a514424 0x1a514444 0x1a514464 0x1a514484 0x1a5144a4 0x1a5144c4 0x1a5144e4>;
+			dma-instwrapper = <0x1a514500>;
+			dma-mask-bit = <0x24>;
+			coherent-mask-bit = <0x20>;
 			interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk_pdma0>;
 			clock-names = "apb_pclk";
@@ -2211,15 +2216,26 @@ tsp_attn_irq: tsp-attn-irq {
     };
 
     abox: abox@18c50000 {
+		/* exynos2100-abox (firmware-less ASoC driver, beyond0lte-style
+		 * port): RDMA3->ASRC7->MIXP->SIFS0->UAIF2 to CS35L41 amps.
+		 * Vendor "samsung,abox" stack remains built as module (never
+		 * loaded, compatible no longer matches). */
 		status = "okay";
-        compatible = "samsung,abox";
+        compatible = "samsung,exynos2100-abox";
 
         reg = <0x0 0x18c50000 0x0 0x40000>,
+              <0x0 0x18c00000 0x0 0x4000>,
               <0x0 0x18c10000 0x0 0x10000>,
               <0x0 0x18e00000 0x0 0x15a000>,
               <0x0 0x18ce0000 0x0 0x10000>,
               <0x0 0x15500000 0x0 0x100000>;
-        reg-names = "sfr", "sysreg", "sram", "timer", "mailbox_apm";
+        reg-names = "sfr", "cmu", "sysreg", "sram", "timer", "mailbox_apm";
+
+        samsung,pmu-syscon = <&pmu_system_controller>;
+        samsung,speaker-amps = <&amp_bot &amp_top>;
+        pinctrl-names = "active", "idle";
+        pinctrl-0 = <&aud_i2s2_bus>;
+        pinctrl-1 = <&aud_i2s2_idle>;
 
         #address-cells = <2>;
         #size-cells = <1>;

@@ -58,6 +58,8 @@ struct t2s_dp {
 	void *test_fb;
 	dma_addr_t test_fb_phys;
 	phys_addr_t test_fb_dma_phys;	/* phys for DPP2 BASE (no SysMMU) */
+	u32 fb_pitch;
+	u32 fb_height;
 	struct page *test_pg;
 	struct clk *aclk;
 	struct gpio_desc *aux_oe, *sbu_sel, *usb_dir;
@@ -2177,6 +2179,9 @@ static int t2s_dp_decon2_setup(struct t2s_dp *dp, phys_addr_t fb_override)
 {
 	unsigned int i;
 	u32 size_val = T2S_DP_SIZE_VAL;
+
+	if (dp->fb_pitch >= 4 && dp->fb_height)
+		size_val = (dp->fb_height << 16) | (dp->fb_pitch / 4);
 	u32 g, shd;
 	int ret;
 	/* QCH_CON offsets, vendor cmucal-sfr.c:
@@ -2359,9 +2364,12 @@ fb_ready:
 		u32 v = t2s_android_dpp2_ch0[i].val;
 
 		/* SRC height is 1088 in Android (0x04400780), DST 1080
-		 * (0x04380780); patch only DST-value entries. */
+		 * (0x04380780); patch DST entries to fb size and SRC
+		 * width field to fb pitch/4. */
 		if (v == 0x04380780)
 			v = size_val;
+		else if (v == 0x04400780 && dp->fb_pitch >= 4)
+			v = (v & 0xffff0000U) | (dp->fb_pitch / 4);
 		writel(v, dp->dpp2 + t2s_android_dpp2_ch0[i].off);
 	}
 	if (!dp->fb_full) {
@@ -3270,15 +3278,17 @@ int t2s_dp_ext_edid(u8 *buf)
 }
 EXPORT_SYMBOL_GPL(t2s_dp_ext_edid);
 
-int t2s_dp_ext_modeset(phys_addr_t fb_phys)
+int t2s_dp_ext_modeset(phys_addr_t fb_phys, u32 pitch, u32 height)
 {
 	if (!t2s_dp_inst)
 		return -ENODEV;
+	t2s_dp_inst->fb_pitch = pitch;
+	t2s_dp_inst->fb_height = height;
 	return t2s_dp_video_start(t2s_dp_inst, fb_phys);
 }
 EXPORT_SYMBOL_GPL(t2s_dp_ext_modeset);
 
-void t2s_dp_ext_set_fb(phys_addr_t fb_phys)
+void t2s_dp_ext_set_fb(phys_addr_t fb_phys, u32 pitch, u32 height)
 {
 	struct t2s_dp *dp = t2s_dp_inst;
 
@@ -3289,6 +3299,15 @@ void t2s_dp_ext_set_fb(phys_addr_t fb_phys)
 	 * ~256-540 lines - bisected 2026-12-09). */
 	writel((u32)fb_phys, dp->dpp2 + 0x440);
 	writel((u32)fb_phys, dp->dpp2 + 0x444);
+	/* SRC width = pitch/4 (DPP2 has no pitch register; SRC_SIZE
+	 * width serves as pitch). Replugs where mutter allocates a
+	 * differently-pitched fb must not reuse the 1920 template. */
+	if (pitch >= 4 && (pitch & 3) == 0) {
+		u32 src = readl(dp->dpp2 + 0x10);
+
+		src = (src & 0xffff0000U) | (pitch / 4);
+		writel(src, dp->dpp2 + 0x410);
+	}
 	t2s_dp_decon2_rmw(dp, D2_SHD_REQ, BIT(0), BIT(0));
 }
 EXPORT_SYMBOL_GPL(t2s_dp_ext_set_fb);

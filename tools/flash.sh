@@ -4,7 +4,7 @@
 #   ./go2.sh                 flash + reboot + wait + NAT + pacman
 #   SKIP_FLASH=1 ./go2.sh    phone already running Linux: only NIC + NAT + ssh + pacman
 #   IMG=... BOOTDEV=... UPLINK=... override the defaults
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT" || exit 1
 IMG=${IMG:-artifacts/boot-mainline119probe.img}
 BOOTDEV=${BOOTDEV:-/dev/block/by-name/boot}

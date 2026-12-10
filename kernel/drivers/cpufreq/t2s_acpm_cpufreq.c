@@ -40,6 +40,8 @@ struct t2s_cluster {
 	const unsigned int *freqs;	/* kHz, ascending */
 	unsigned int nfreqs;
 	unsigned int cur_khz;		/* cached current rate */
+	unsigned int want_khz;		/* last requested rate (live) */
+	struct delayed_work dvfs_work;
 	unsigned int max_cap_khz;	/* initial cpuinfo.max_freq cap */
 };
 
@@ -86,6 +88,47 @@ static struct acpm_handle *t2s_cpufreq_acpm;
 static struct platform_device *t2s_cpufreq_pdev;
 static DEFINE_MUTEX(t2s_cpufreq_lock);
 
+/*
+ * Step-limited DVFS worker: ramp toward want_khz one OPP entry at a
+ * time. Full-range jumps (e.g. 936MHz idle -> 2990MHz) corrupted
+ * userspace JIT compilation (silent bit corruption -> JVM fatal
+ * "unhandled bytecode" in Minecraft's C1 compiler, 3/3 launches);
+ * fixed-frequency runs at the same top OPP are stable, so the
+ * transitions themselves are the hazard. 2ms per step keeps full
+ * ramps under ~40ms with no governor-visible failure/spam.
+ */
+static void t2s_dvfs_step_work(struct work_struct *w)
+{
+	struct t2s_cluster *cl = container_of(to_delayed_work(w),
+					      struct t2s_cluster, dvfs_work);
+	unsigned int cur = cl->cur_khz, want = cl->want_khz, next = cur;
+	int ret, i;
+
+	for (i = 0; i < cl->nfreqs; i++) {
+		if (cl->freqs[i] == cur) {
+			if (want > cur && i + 1 < cl->nfreqs)
+				next = cl->freqs[i + 1];
+			else if (want < cur && i > 0)
+				next = cl->freqs[i - 1];
+			break;
+		}
+	}
+	if (next == cur)
+		return;
+	mutex_lock(&t2s_cpufreq_lock);
+	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
+						  T2S_DVFS_CHAN, cl->acpm_id,
+						  (unsigned long)next * HZ_PER_KHZ);
+	if (!ret)
+		cl->cur_khz = next;
+	mutex_unlock(&t2s_cpufreq_lock);
+	if (ret)
+		pr_warn_ratelimited("t2s-cpufreq: step cl%u -> %u kHz failed: %d\n",
+				    cl->acpm_id, next, ret);
+	else if (cl->cur_khz != cl->want_khz)
+		schedule_delayed_work(&cl->dvfs_work, msecs_to_jiffies(2));
+}
+
 static int t2s_cpufreq_target_index(struct cpufreq_policy *policy,
 				    unsigned int index)
 {
@@ -104,17 +147,12 @@ static int t2s_cpufreq_target_index(struct cpufreq_policy *policy,
 		 */
 		return -EINVAL;
 
-	mutex_lock(&t2s_cpufreq_lock);
-	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
-						  T2S_DVFS_CHAN, cl->acpm_id,
-						  (unsigned long)khz * HZ_PER_KHZ);
-	if (!ret)
-		cl->cur_khz = khz;
-	mutex_unlock(&t2s_cpufreq_lock);
-	if (ret)
-		pr_warn_ratelimited("t2s-cpufreq: set_rate cl%u %u kHz failed: %d\n",
-				    cl->acpm_id, khz, ret);
-	return ret;
+	/* Live: ramp via step worker (see t2s_dvfs_step_work). */
+	cl->want_khz = khz;
+	schedule_delayed_work(&cl->dvfs_work, 0);
+	return 0;
+
+	return 0;
 }
 
 static unsigned int t2s_cpufreq_get(unsigned int cpu)
@@ -195,6 +233,15 @@ static int __init t2s_cpufreq_module_init(void)
 		ret = PTR_ERR(t2s_cpufreq_acpm);
 		goto err;
 	}
+	{
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(t2s_clusters); i++) {
+			t2s_clusters[i].want_khz = t2s_clusters[i].cur_khz;
+			INIT_DELAYED_WORK(&t2s_clusters[i].dvfs_work,
+					  t2s_dvfs_step_work);
+		}
+	}
 	pr_err("t2s-cpufreq: acpm acquired, registering driver\n");
 
 	ret = cpufreq_register_driver(&t2s_cpufreq_driver);
@@ -208,6 +255,10 @@ err:
 }
 static void __exit t2s_cpufreq_module_exit(void)
 {
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(t2s_clusters); i++)
+		cancel_delayed_work_sync(&t2s_clusters[i].dvfs_work);
 	cpufreq_unregister_driver(&t2s_cpufreq_driver);
 	platform_device_unregister(t2s_cpufreq_pdev);
 }
