@@ -593,8 +593,17 @@ reserved-memory {
 	clk_spi7: clock-spi7 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <400000000>;
+		/* t2s: real USI17 src = 26MHz OSC (mux sel0); stub rate must
+		 * match or spi-s3c64xx prescaler makes SCLK ~15x too slow. */
+		clock-frequency = <26000000>;
 		clock-output-names = "spi7";
+	};
+
+	clk_pdma0: clock-pdma0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+		clock-output-names = "apb_pclk";
 	};
 
 	/* v23: audio SysMMU, bound by mainline exynos-iommu (VM register layout).
@@ -2113,6 +2122,24 @@ tsp_attn_irq: tsp-attn-irq {
 		};
 	};
 
+	amba {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges = <0x0 0x0 0x0 0x0 0x0 0xffffffff>;
+
+		pdma0: dma-controller@1a510000 {
+			compatible = "arm,pl330", "arm,primecell";
+			reg = <0x0 0x1a510000 0x0 0x1000>;
+			interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk_pdma0>;
+			clock-names = "apb_pclk";
+			#dma-cells = <1>;
+			#dma-channels = <8>;
+			status = "okay";
+		};
+	};
+
 	usi_peric2_spi: usi@11ec00c0 {
 		compatible = "samsung,exynos850-usi";
 		reg = <0x0 0x11ec00c0 0x0 0x20>;
@@ -2137,6 +2164,8 @@ tsp_attn_irq: tsp-attn-irq {
 			pinctrl-names = "default";
 			pinctrl-0 = <&ssp_spi7_bus &ssp_spi7_cs>;
 			cs-gpios = <&gpp7 3 0>;
+			dmas = <&pdma0 17>, <&pdma0 16>;
+			dma-names = "tx", "rx";
 			samsung,spi-fifosize = <64>;
 			samsung,spi-src-clk = <0>;
 			status = "okay";
@@ -2144,7 +2173,9 @@ tsp_attn_irq: tsp-attn-irq {
 			bcm4773: sensorhub@0 {
 				compatible = "ssp,BCM4773";
 				reg = <0>;
-				spi-max-frequency = <25000000>;
+				spi-max-frequency = <6000000>;
+				spi-cs-setup-delay-ns = <1000>;
+				spi-cs-inactive-delay-ns = <1000>;
 				spi-cpol;
 				spi-cpha;
 				pinctrl-names = "default";

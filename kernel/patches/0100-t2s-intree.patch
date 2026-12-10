@@ -45911,10 +45911,10 @@ index 000000000..a2c34039b
 +obj-y += brcm/
 diff --git a/drivers/sensorhub/brcm/Kconfig b/drivers/sensorhub/brcm/Kconfig
 new file mode 100755
-index 000000000..90d35f0a6
+index 000000000..b4536c8d9
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/Kconfig
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,39 @@
 +config SENSORS_SSP
 +	bool "Samsung SSP core"
 +	depends on SPI
@@ -45946,9 +45946,14 @@ index 000000000..90d35f0a6
 +	default y
 +
 +config SENSORS_SSP_UNBOUND
-+	bool
++	bool "Unbound patch"
 +	depends on SENSORS_SSP_BBD
 +	default y
++
++config SENSORS_SSP_R9S
++	bool "R9S patch"
++	depends on SENSORS_SSP_BBD
++	default n
 diff --git a/drivers/sensorhub/brcm/Makefile b/drivers/sensorhub/brcm/Makefile
 new file mode 100644
 index 000000000..f1bd8fd48
@@ -49290,7 +49295,7 @@ index 000000000..4d07af864
 +}
 diff --git a/drivers/sensorhub/brcm/bbdpl/bcm_gps_spi.c b/drivers/sensorhub/brcm/bbdpl/bcm_gps_spi.c
 new file mode 100755
-index 000000000..2d8a260c3
+index 000000000..5288daca5
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/bbdpl/bcm_gps_spi.c
 @@ -0,0 +1,1499 @@
@@ -49354,7 +49359,7 @@ index 000000000..2d8a260c3
 +// SPI Streaming Protocol Control
 +int  g_bcm_bitrate = 12000;   // TODO: Need to read bitrate from bus driver spi.c. Just for startup info notification.
 +int  ssi_mode = 1;            //  0 - Half Duplex, 1 - Full Duplex (not supported yet)
-+int  ssi_len = 2;             //  1 = 1B, 2 = 2B
++int  ssi_len = 2;             // t2s: 1B len (small frames; PIO FC fails at 8187B) 1=1B, 2=2B
 +int  ssi_fc = 3;              //  0 - Flow Control Disabled, >0 - Flow Control Enabled and number of retries, 3 is preferred
 +int  ssi_tx_fail = 0;            // Calculating TX transfer failure operation in bus driver, reset in bcm_ssi_open()
 +int  ssi_tx_fc_retries = 0;      // Calculating TX fc retries, reset in bcm_ssi_open()
@@ -50795,7 +50800,7 @@ index 000000000..2d8a260c3
 +MODULE_DESCRIPTION("BCM SPI/SSI Driver");
 diff --git a/drivers/sensorhub/brcm/bbdpl/bcm_gps_spi.h b/drivers/sensorhub/brcm/bbdpl/bcm_gps_spi.h
 new file mode 100755
-index 000000000..e984d57b9
+index 000000000..9f9f6c979
 --- /dev/null
 +++ b/drivers/sensorhub/brcm/bbdpl/bcm_gps_spi.h
 @@ -0,0 +1,222 @@
@@ -50914,7 +50919,7 @@ index 000000000..e984d57b9
 +//--------------------------------------------------------------
 +
 +#define BCM_SPI_READ_BUF_SIZE	(8*PAGE_SIZE)
-+#define BCM_SPI_WRITE_BUF_SIZE	(8*PAGE_SIZE)
++#define BCM_SPI_WRITE_BUF_SIZE	(64*PAGE_SIZE) /* t2s: enlarge (wrap corruption at 32K?) */
 +
 +// TODO: limit max payload to 254 because of exynos3 bug
 +#define MIN_SPI_FRAME_LEN 254
