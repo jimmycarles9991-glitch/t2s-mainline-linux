@@ -1,5 +1,5 @@
 diff --git a/src/extract_gpuinfo_panfrost.c b/src/extract_gpuinfo_panfrost.c
-index cd5072c..f4ee4c5 100644
+index cd5072c..fde7fcb 100644
 --- a/src/extract_gpuinfo_panfrost.c
 +++ b/src/extract_gpuinfo_panfrost.c
 @@ -28,6 +28,8 @@
@@ -11,7 +11,23 @@ index cd5072c..f4ee4c5 100644
  #include <xf86drm.h>
  
  #include "nvtop/device_discovery.h"
-@@ -258,7 +260,11 @@ void gpuinfo_panfrost_populate_static_info(struct gpu_info *_gpu_info) {
+@@ -142,7 +144,14 @@ static bool parse_drm_fdinfo_panfrost(struct gpu_info *info, FILE *fdinfo_file,
+                                     panfrost_check_fdinfo_keys, &res))
+     return false;
+ 
+-  mali_common_parse_fdinfo_handle_cache(gpu_info, process_info, current_time, res.total_cycles,
++  /* t2s: Panfrost drm-cycles advance far slower than clock x busy-time
++   * on Exynos2100, so generic cycles-based utilization truncates to 0.
++   * Feed engine-time scaled to nominal 600MHz cycles instead:
++   * util = engine_delta / elapsed / engines (ground-truth fdinfo). */
++  uint64_t fake_cycles = 0;
++  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gfx_engine_used))
++    fake_cycles = process_info->gfx_engine_used * 600 / 1000;
++  mali_common_parse_fdinfo_handle_cache(gpu_info, process_info, current_time, fake_cycles,
+ 					res.cid, res.engine_count >= 1 ? true : false);
+ 
+   return true;
+@@ -258,7 +267,11 @@ void gpuinfo_panfrost_populate_static_info(struct gpu_info *_gpu_info) {
    uint64_t gpuid;
    if (gpuinfo_panfrost_query_param(gpu_info->fd, DRM_PANFROST_PARAM_GPU_PROD_ID, &gpuid) == 0) {
      const char* name = panfrost_parse_marketing_name(gpuid);
@@ -24,7 +40,7 @@ index cd5072c..f4ee4c5 100644
        strncpy(static_info->device_name, name, sizeof(static_info->device_name));
      }
      else {
-@@ -299,6 +305,44 @@ void gpuinfo_panfrost_refresh_dynamic_info(struct gpu_info *_gpu_info) {
+@@ -299,6 +312,44 @@ void gpuinfo_panfrost_refresh_dynamic_info(struct gpu_info *_gpu_info) {
  
    RESET_ALL(dynamic_info->valid);
    gpuinfo_refresh_system_memory(dynamic_info);

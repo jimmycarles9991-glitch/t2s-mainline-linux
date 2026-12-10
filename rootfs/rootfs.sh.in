@@ -138,6 +138,20 @@ ExecStart=/bin/sh -c "for f in /sys/class/drm/card*/device/profiling; do [ -e $f
 WantedBy=multi-user.target
 GP
 ln -sf ../gpu-profile.service $R/etc/systemd/system/multi-user.target.wants/gpu-profile.service
+cat > $R/etc/systemd/system/t2s-cpufreq.service <<'CF'
+[Unit]
+Description=T2S ACPM cpufreq display driver (boot OPPs 1066/1040/1040 MHz)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko 2>/dev/null || true"
+
+[Install]
+WantedBy=multi-user.target
+CF
+ln -sf ../t2s-cpufreq.service $R/etc/systemd/system/multi-user.target.wants/t2s-cpufreq.service
 mkdir -p $R/etc/sysctl.d
 printf 'vm.swappiness=100\nvm.page-cluster=0\n' > $R/etc/sysctl.d/99-t2s-perf.conf
 touch /go

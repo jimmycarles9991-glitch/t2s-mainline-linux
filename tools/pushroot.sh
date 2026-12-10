@@ -35,6 +35,11 @@ for i in $(seq 1 300); do
       sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/nvtop" "$(dirname "$0")/nvtop.desktop" root@10.21.0.2:/tmp/ 2>/dev/null
       sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'install -m755 /tmp/nvtop /usr/local/bin/nvtop; mkdir -p /usr/local/share/applications; install -m644 /tmp/nvtop.desktop /usr/local/share/applications/nvtop.desktop; echo nvtop installed' 2>/dev/null
     fi
+    if [ -f "$(dirname "$0")/t2s_acpm_cpufreq.ko" ]; then
+      echo "[push] installing t2s cpufreq module..."
+      sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/t2s_acpm_cpufreq.ko" root@10.21.0.2:/usr/local/lib/ 2>/dev/null
+      sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'systemctl restart t2s-cpufreq.service 2>/dev/null; echo cpufreq module installed' 2>/dev/null
+    fi
     exit 0; }
   sleep 1
 done
