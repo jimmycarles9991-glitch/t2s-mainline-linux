@@ -132,7 +132,7 @@ After=systemd-udev-settle.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c "for f in /sys/class/drm/card*/device/profiling; do [ -e \$f ] && echo 1 > \$f; done"
+ExecStart=/bin/sh -c "for f in /sys/class/drm/card*/device/profiling; do [ -e $f ] && echo 1 > $f; done"
 
 [Install]
 WantedBy=multi-user.target
