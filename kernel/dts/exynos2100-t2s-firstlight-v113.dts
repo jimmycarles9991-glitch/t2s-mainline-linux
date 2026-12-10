@@ -3120,6 +3120,7 @@ sound {
 / {
 	s2mpu-subsys {
 		samsung,pmu-syscon = <&pmu_system_controller>;
+		nfc-clk-req-gpios = <&gpa4 1 IRQ_TYPE_EDGE_BOTH>;
 		t2s,open-subsys = "PCIE_GEN2";
 		/* v111: AUD subsystem windows for the ABOX DSP (see exynos-s2mpu.c).
 		 * SFRs, SRAM, timer, sysmmu, mailbox_apm, rmem, slog. */

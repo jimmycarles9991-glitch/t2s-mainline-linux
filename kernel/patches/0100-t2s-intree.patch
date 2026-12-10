@@ -188,10 +188,10 @@ index 6c7a39b7f..5f803ddb9 100644
 +obj-m += t2s_acpm_cpufreq.o
 diff --git a/drivers/cpufreq/t2s_acpm_cpufreq.c b/drivers/cpufreq/t2s_acpm_cpufreq.c
 new file mode 100644
-index 000000000..1b7a297b5
+index 000000000..353e2e14b
 --- /dev/null
 +++ b/drivers/cpufreq/t2s_acpm_cpufreq.c
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,270 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * t2s_acpm_cpufreq.c - Galaxy S21+ (Exynos 2100) cpufreq over ACPM DVFS.
@@ -234,6 +234,8 @@ index 000000000..1b7a297b5
 +	const unsigned int *freqs;	/* kHz, ascending */
 +	unsigned int nfreqs;
 +	unsigned int cur_khz;		/* cached current rate */
++	unsigned int want_khz;		/* last requested rate (live) */
++	struct delayed_work dvfs_work;
 +	unsigned int max_cap_khz;	/* initial cpuinfo.max_freq cap */
 +};
 +
@@ -280,6 +282,47 @@ index 000000000..1b7a297b5
 +static struct platform_device *t2s_cpufreq_pdev;
 +static DEFINE_MUTEX(t2s_cpufreq_lock);
 +
++/*
++ * Step-limited DVFS worker: ramp toward want_khz one OPP entry at a
++ * time. Full-range jumps (e.g. 936MHz idle -> 2990MHz) corrupted
++ * userspace JIT compilation (silent bit corruption -> JVM fatal
++ * "unhandled bytecode" in Minecraft's C1 compiler, 3/3 launches);
++ * fixed-frequency runs at the same top OPP are stable, so the
++ * transitions themselves are the hazard. 2ms per step keeps full
++ * ramps under ~40ms with no governor-visible failure/spam.
++ */
++static void t2s_dvfs_step_work(struct work_struct *w)
++{
++	struct t2s_cluster *cl = container_of(to_delayed_work(w),
++					      struct t2s_cluster, dvfs_work);
++	unsigned int cur = cl->cur_khz, want = cl->want_khz, next = cur;
++	int ret, i;
++
++	for (i = 0; i < cl->nfreqs; i++) {
++		if (cl->freqs[i] == cur) {
++			if (want > cur && i + 1 < cl->nfreqs)
++				next = cl->freqs[i + 1];
++			else if (want < cur && i > 0)
++				next = cl->freqs[i - 1];
++			break;
++		}
++	}
++	if (next == cur)
++		return;
++	mutex_lock(&t2s_cpufreq_lock);
++	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
++						  T2S_DVFS_CHAN, cl->acpm_id,
++						  (unsigned long)next * HZ_PER_KHZ);
++	if (!ret)
++		cl->cur_khz = next;
++	mutex_unlock(&t2s_cpufreq_lock);
++	if (ret)
++		pr_warn_ratelimited("t2s-cpufreq: step cl%u -> %u kHz failed: %d\n",
++				    cl->acpm_id, next, ret);
++	else if (cl->cur_khz != cl->want_khz)
++		schedule_delayed_work(&cl->dvfs_work, msecs_to_jiffies(2));
++}
++
 +static int t2s_cpufreq_target_index(struct cpufreq_policy *policy,
 +				    unsigned int index)
 +{
@@ -298,17 +341,12 @@ index 000000000..1b7a297b5
 +		 */
 +		return -EINVAL;
 +
-+	mutex_lock(&t2s_cpufreq_lock);
-+	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
-+						  T2S_DVFS_CHAN, cl->acpm_id,
-+						  (unsigned long)khz * HZ_PER_KHZ);
-+	if (!ret)
-+		cl->cur_khz = khz;
-+	mutex_unlock(&t2s_cpufreq_lock);
-+	if (ret)
-+		pr_warn_ratelimited("t2s-cpufreq: set_rate cl%u %u kHz failed: %d\n",
-+				    cl->acpm_id, khz, ret);
-+	return ret;
++	/* Live: ramp via step worker (see t2s_dvfs_step_work). */
++	cl->want_khz = khz;
++	schedule_delayed_work(&cl->dvfs_work, 0);
++	return 0;
++
++	return 0;
 +}
 +
 +static unsigned int t2s_cpufreq_get(unsigned int cpu)
@@ -389,6 +427,15 @@ index 000000000..1b7a297b5
 +		ret = PTR_ERR(t2s_cpufreq_acpm);
 +		goto err;
 +	}
++	{
++		int i;
++
++		for (i = 0; i < ARRAY_SIZE(t2s_clusters); i++) {
++			t2s_clusters[i].want_khz = t2s_clusters[i].cur_khz;
++			INIT_DELAYED_WORK(&t2s_clusters[i].dvfs_work,
++					  t2s_dvfs_step_work);
++		}
++	}
 +	pr_err("t2s-cpufreq: acpm acquired, registering driver\n");
 +
 +	ret = cpufreq_register_driver(&t2s_cpufreq_driver);
@@ -402,6 +449,10 @@ index 000000000..1b7a297b5
 +}
 +static void __exit t2s_cpufreq_module_exit(void)
 +{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(t2s_clusters); i++)
++		cancel_delayed_work_sync(&t2s_clusters[i].dvfs_work);
 +	cpufreq_unregister_driver(&t2s_cpufreq_driver);
 +	platform_device_unregister(t2s_cpufreq_pdev);
 +}
@@ -2143,10 +2194,10 @@ index 000000000..20200edd1
 +obj-$(CONFIG_DRM_EXYNOS2100_SCANOUT) += exynos2100_scanout.o
 diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 new file mode 100644
-index 000000000..159036f48
+index 000000000..273657b20
 --- /dev/null
 +++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
-@@ -0,0 +1,1158 @@
+@@ -0,0 +1,1170 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Exynos2100 scanout-only DRM driver (DECON0 window 2 <- DPP DMA1).
@@ -2965,11 +3016,23 @@ index 000000000..159036f48
 +static void x2100_dp_crtc_atomic_flush(struct drm_crtc *crtc,
 +					 struct drm_atomic_commit *state)
 +{
++	struct x2100 *x = container_of(crtc, struct x2100, crtc2);
 +	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
 +	unsigned long flags;
 +
 +	if (!cs->event)
 +		return;
++	if (!cs->enable || !x->dp_trained) {
++		/* No link/no vblank will ever come: complete the flip
++		 * event now instead of arming it (armed events on an
++		 * untrained/disabled DP CRTC hang the atomic commit
++		 * wait forever - freeze on dock unplug). */
++		spin_lock_irqsave(&crtc->dev->event_lock, flags);
++		drm_crtc_send_vblank_event(crtc, cs->event);
++		spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++		cs->event = NULL;
++		return;
++	}
 +	spin_lock_irqsave(&crtc->dev->event_lock, flags);
 +	drm_crtc_arm_vblank_event(crtc, cs->event);
 +	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
@@ -119282,13 +119345,16 @@ index 000000000..ed8bb8554
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/soc/samsung/exynos-s2mpu.c b/drivers/soc/samsung/exynos-s2mpu.c
 new file mode 100644
-index 000000000..ef21037a2
+index 000000000..e333adf49
 --- /dev/null
 +++ b/drivers/soc/samsung/exynos-s2mpu.c
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,636 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* Minimal port of vendor exynos-s2mpu.c: FW verify + stage2 AP request */
 +#include <linux/module.h>
++#include <linux/gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
 +#include <linux/sizes.h>
 +#include <linux/init.h>
 +#include <linux/of.h>
@@ -119546,6 +119612,20 @@ index 000000000..ef21037a2
 +	}
 +}
 +
++/* NFC OSC clock follows chip clk_req (stock pn547_wake_irq_handler):
++ * always-on CLKOUT1 leaves SN110U RF PLL unlocked (NTF 0x121 spam
++ * during discovery). ENABLE bit0 is active-low (0=on). */
++static struct regmap *t2s_pmu_map;
++static struct gpio_desc *t2s_clk_req_desc;
++
++static irqreturn_t t2s_clk_req_thread(int irq, void *data)
++{
++	int level = gpiod_get_value(t2s_clk_req_desc);
++
++	regmap_update_bits(t2s_pmu_map, 0xa0c, 1, level ? 0 : 1);
++	return IRQ_HANDLED;
++}
++
 +static int __init t2s_s2mpu_open_regions(void)
 +{
 +	struct device_node *np = of_find_node_with_property(NULL, "t2s,open-subsys");
@@ -119735,6 +119815,33 @@ index 000000000..ef21037a2
 +								   (0x3f << 8) | 1, 0);
 +						regmap_read(pmu, 0xa0c, &v);
 +						pr_info("t2s-s2mpu: CLKOUT1 after=0x%x (OSC_NFC on)\n", v);
++						{
++							struct gpio_desc *clkreq;
++
++							t2s_pmu_map = pmu;
++							clkreq = fwnode_gpiod_get_index(of_fwnode_handle(np),
++								"nfc-clk-req", 0,
++								GPIOD_IN, "nfc-clk-req");
++							if (!IS_ERR(clkreq)) {
++								int level = gpiod_get_value(clkreq);
++
++								t2s_clk_req_desc = clkreq;
++								regmap_update_bits(pmu, 0xa0c, 1,
++										   level ? 0 : 1);
++								pr_info("t2s-s2mpu: NFC clk_req=%d CLKOUT1 %s\n",
++									level, level ? "on" : "off");
++								if (request_threaded_irq(gpiod_to_irq(clkreq),
++											 NULL,
++											 t2s_clk_req_thread,
++											 IRQF_TRIGGER_RISING |
++											 IRQF_TRIGGER_FALLING |
++											 IRQF_ONESHOT,
++											 "nfc-clk-req", NULL))
++									pr_err("t2s-s2mpu: clk_req irq failed (level-triggered state kept)\n");
++							} else {
++								pr_err("t2s-s2mpu: clk_req gpio missing, CLKOUT1 stays on\n");
++							}
++						}
 +					} else {
 +						pr_err("t2s-s2mpu: PMU syscon regmap failed\n");
 +					}
