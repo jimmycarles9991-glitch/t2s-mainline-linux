@@ -9,11 +9,15 @@
  * flags, generic verify. Frequency tables are the vendor ECT OPPs
  * from the live DT (kHz).
  *
- * Differences from z3s for this first bring-up: registered from
- * late_initcall (our kernel is built-in-only, no modules), and
- * cpuinfo.max_freq is capped mid-table (1482/1560/1560 MHz) until
- * thermals at higher OPPs are measured on device. Raise the caps
- * in t2s_clusters once proven.
+ * v2 (2026-12-10): DISPLAY-FIRST. v1 .target_index called ACPM
+ * set_rate from governor init paths and wedged the kernel 5x with
+ * no log line (HANDOFF). v2 default: .target_index is a NO-OP
+ * (zero hardware access in this driver), .get returns the cached
+ * boot OPPs (1066/1040/1040 MHz - the true fixed rates), so
+ * scaling_cur_freq displays correctly in monitors. Load with
+ * live_dvfs=1 to re-enable real ACPM set_rate (test from SSH only,
+ * watching thermal zones; if it wedges, reboot - never built-in).
+ * cpuinfo.max_freq capped mid-table until thermals proven.
  */
 #include <linux/cpufreq.h>
 #include <linux/cpumask.h>
@@ -25,6 +29,10 @@
 #include <linux/units.h>
 
 #define T2S_DVFS_CHAN	5
+
+static bool t2s_cpufreq_live_dvfs;
+module_param_named(live_dvfs, t2s_cpufreq_live_dvfs, bool, 0644);
+MODULE_PARM_DESC(live_dvfs, "1=enable real ACPM set_rate (default 0=display-only no-op)");
 
 struct t2s_cluster {
 	unsigned int acpm_id;
@@ -82,6 +90,9 @@ static int t2s_cpufreq_target_index(struct cpufreq_policy *policy,
 	struct t2s_cluster *cl = policy->driver_data;
 	unsigned int khz = policy->freq_table[index].frequency;
 	int ret;
+
+	if (!t2s_cpufreq_live_dvfs)
+		return 0; /* display-only: never touch ACPM (v1 hung here) */
 
 	mutex_lock(&t2s_cpufreq_lock);
 	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,

@@ -188,10 +188,10 @@ index 6c7a39b7f..5f803ddb9 100644
 +obj-m += t2s_acpm_cpufreq.o
 diff --git a/drivers/cpufreq/t2s_acpm_cpufreq.c b/drivers/cpufreq/t2s_acpm_cpufreq.c
 new file mode 100644
-index 000000000..d9516bbdf
+index 000000000..a5af03e77
 --- /dev/null
 +++ b/drivers/cpufreq/t2s_acpm_cpufreq.c
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,209 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * t2s_acpm_cpufreq.c - Galaxy S21+ (Exynos 2100) cpufreq over ACPM DVFS.
@@ -203,11 +203,15 @@ index 000000000..d9516bbdf
 + * flags, generic verify. Frequency tables are the vendor ECT OPPs
 + * from the live DT (kHz).
 + *
-+ * Differences from z3s for this first bring-up: registered from
-+ * late_initcall (our kernel is built-in-only, no modules), and
-+ * cpuinfo.max_freq is capped mid-table (1482/1560/1560 MHz) until
-+ * thermals at higher OPPs are measured on device. Raise the caps
-+ * in t2s_clusters once proven.
++ * v2 (2026-12-10): DISPLAY-FIRST. v1 .target_index called ACPM
++ * set_rate from governor init paths and wedged the kernel 5x with
++ * no log line (HANDOFF). v2 default: .target_index is a NO-OP
++ * (zero hardware access in this driver), .get returns the cached
++ * boot OPPs (1066/1040/1040 MHz - the true fixed rates), so
++ * scaling_cur_freq displays correctly in monitors. Load with
++ * live_dvfs=1 to re-enable real ACPM set_rate (test from SSH only,
++ * watching thermal zones; if it wedges, reboot - never built-in).
++ * cpuinfo.max_freq capped mid-table until thermals proven.
 + */
 +#include <linux/cpufreq.h>
 +#include <linux/cpumask.h>
@@ -219,6 +223,10 @@ index 000000000..d9516bbdf
 +#include <linux/units.h>
 +
 +#define T2S_DVFS_CHAN	5
++
++static bool t2s_cpufreq_live_dvfs;
++module_param_named(live_dvfs, t2s_cpufreq_live_dvfs, bool, 0644);
++MODULE_PARM_DESC(live_dvfs, "1=enable real ACPM set_rate (default 0=display-only no-op)");
 +
 +struct t2s_cluster {
 +	unsigned int acpm_id;
@@ -276,6 +284,9 @@ index 000000000..d9516bbdf
 +	struct t2s_cluster *cl = policy->driver_data;
 +	unsigned int khz = policy->freq_table[index].frequency;
 +	int ret;
++
++	if (!t2s_cpufreq_live_dvfs)
++		return 0; /* display-only: never touch ACPM (v1 hung here) */
 +
 +	mutex_lock(&t2s_cpufreq_lock);
 +	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
@@ -3251,10 +3262,18 @@ index 1fe1554f2..39f5f9729 100644
  #include <drm/gpu_scheduler.h>
  
 diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
-index 36cc2e67a..b7a22ddf5 100644
+index 36cc2e67a..7c28836b3 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_drv.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
-@@ -15,6 +15,14 @@
+@@ -8,6 +8,7 @@
+ #endif
+ 
+ #include <linux/module.h>
++#include <linux/clk.h>
+ #include <linux/of.h>
+ #include <linux/pagemap.h>
+ #include <linux/platform_device.h>
+@@ -15,6 +16,14 @@
  #include <drm/panfrost_drm.h>
  #include <drm/drm_debugfs.h>
  #include <drm/drm_drv.h>
@@ -3269,7 +3288,37 @@ index 36cc2e67a..b7a22ddf5 100644
  #include <drm/drm_ioctl.h>
  #include <drm/drm_print.h>
  #include <drm/drm_syncobj.h>
-@@ -961,6 +969,7 @@ module_param_named(transparent_hugepage, panfrost_transparent_hugepage, bool, 04
+@@ -762,6 +771,17 @@ static void panfrost_gpu_show_fdinfo(struct panfrost_device *pfdev,
+ 	 *   job spent on the GPU.
+ 	 */
+ 
++	/* t2s: no devfreq on Exynos2100 (fixed stub clock, real rate is
++	 * firmware-managed); fall back to the nominal clock rate so
++	 * fdinfo consumers (nvtop) show MHz instead of 0 Hz. */
++	unsigned long rate = pfdev->pfdevfreq.fast_rate;
++	unsigned long cur_rate = pfdev->pfdevfreq.current_frequency;
++
++	if (!rate && pfdev->clock)
++		rate = clk_get_rate(pfdev->clock);
++	if (!cur_rate)
++		cur_rate = rate;
++
+ 	for (i = 0; i < NUM_JOB_SLOTS - 1; i++) {
+ 		if (pfdev->profile_mode) {
+ 			drm_printf(p, "drm-engine-%s:\t%llu ns\n",
+@@ -772,9 +792,9 @@ static void panfrost_gpu_show_fdinfo(struct panfrost_device *pfdev,
+ 				   panfrost_priv->engine_usage.cycles[i]);
+ 		}
+ 		drm_printf(p, "drm-maxfreq-%s:\t%lu Hz\n",
+-			   panfrost_engine_names[i], pfdev->pfdevfreq.fast_rate);
++			   panfrost_engine_names[i], rate);
+ 		drm_printf(p, "drm-curfreq-%s:\t%lu Hz\n",
+-			   panfrost_engine_names[i], pfdev->pfdevfreq.current_frequency);
++			   panfrost_engine_names[i], cur_rate);
+ 	}
+ }
+ 
+@@ -961,6 +981,7 @@ module_param_named(transparent_hugepage, panfrost_transparent_hugepage, bool, 04
  MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (true = default)");
  #endif
  
