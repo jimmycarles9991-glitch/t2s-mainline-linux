@@ -110,5 +110,21 @@ LIBGL_DRIVERS_PATH=/opt/mesa-g78/lib/dri
 GBM_BACKENDS_PATH=/opt/mesa-g78/lib/gbm
 __EGL_VENDOR_LIBRARY_FILENAMES=/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json
 ME
+cat > $R/etc/systemd/system/zram-setup.service <<'ZR'
+[Unit]
+Description=ZRAM swap (2GiB)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 2G > /sys/block/zram0/disksize; mkswap /dev/zram0; swapon -p 100 /dev/zram0'
+
+[Install]
+WantedBy=multi-user.target
+ZR
+ln -sf ../zram-setup.service $R/etc/systemd/system/multi-user.target.wants/zram-setup.service
+mkdir -p $R/etc/sysctl.d
+echo 'vm.swappiness=100' > $R/etc/sysctl.d/99-t2s-perf.conf
 touch /go
 echo "ready: /go created"

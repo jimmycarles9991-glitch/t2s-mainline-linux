@@ -3325,7 +3325,9 @@ sound {
         g3d_clk_stub: g3d-clk-stub {
                 compatible = "fixed-clock";
                 #clock-cells = <0>;
-                clock-frequency = <400000000>;
+                /* Perf (2026-12-10): 600MHz fixed (stock boosts to ~700;
+                 * no thermal trips configured, stay below max). */
+                clock-frequency = <600000000>;
         };
 
         /* Mali-G78 r0p1, GPU_ID 0x9202. Vendor IRQs: JOB 339, MMU 340, GPU 338.
