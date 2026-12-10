@@ -103,5 +103,12 @@ chmod 755 $R/usr/local/sbin/kexec-boot
 cat > $R/etc/udev/rules.d/99-t2s-fastcharge.rules <<'FC'
 SUBSYSTEM=="power_supply", KERNEL=="max77705-charger", ATTR{status}=="Charging", RUN+="/bin/sh -c \"echo 2000000 > /sys/class/power_supply/max77705-charger/input_current_limit; echo 2000000 > /sys/class/power_supply/max77705-charger/constant_charge_current\""
 FC
+mkdir -p $R/home/alarm/.config/environment.d
+cat > $R/home/alarm/.config/environment.d/mesa-g78.conf <<'ME'
+LD_LIBRARY_PATH=/opt/mesa-g78/lib
+LIBGL_DRIVERS_PATH=/opt/mesa-g78/lib/dri
+GBM_BACKENDS_PATH=/opt/mesa-g78/lib/gbm
+__EGL_VENDOR_LIBRARY_FILENAMES=/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json
+ME
 touch /go
 echo "ready: /go created"

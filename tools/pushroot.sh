@@ -23,7 +23,14 @@ while :; do
 done
 echo "[push] stream finished (rc=$rc); phone is extracting, then switch_root"
 for i in $(seq 1 300); do
-  (exec 3<>/dev/tcp/10.21.0.2/22) 2>/dev/null && { echo "[push] sshd is up:  ssh root@10.21.0.2   (try root/root or alarm/alarm)"; exit 0; }
+  (exec 3<>/dev/tcp/10.21.0.2/22) 2>/dev/null && {
+    echo "[push] sshd is up:  ssh root@10.21.0.2   (try root/root or alarm/alarm)"
+    if [ -f "$(dirname "$0")/../mesa/mesa-g78.tgz" ]; then
+      echo "[push] installing mesa-g78 payload..."
+      sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/../mesa/mesa-g78.tgz" root@10.21.0.2:/tmp/ 2>/dev/null
+      sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'tar xzf /tmp/mesa-g78.tgz -C /opt && echo mesa-g78 installed at /opt/mesa-g78' 2>/dev/null
+    fi
+    exit 0; }
   sleep 1
 done
 echo "[push] ssh did not come up in 5 min; check serial and: exec 3<>/dev/tcp/10.21.0.2/2323; echo 'c /rootfs.log' >&3; timeout 3 cat <&3"
