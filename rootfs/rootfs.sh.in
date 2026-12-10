@@ -124,6 +124,20 @@ ExecStart=/bin/sh -c 'echo 2G > /sys/block/zram0/disksize; mkswap /dev/zram0; sw
 WantedBy=multi-user.target
 ZR
 ln -sf ../zram-setup.service $R/etc/systemd/system/multi-user.target.wants/zram-setup.service
+cat > $R/etc/systemd/system/gpu-profile.service <<'GP'
+[Unit]
+Description=Enable Panfrost fdinfo engine stats for GPU monitoring
+After=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "for f in /sys/class/drm/card*/device/profiling; do [ -e \$f ] && echo 1 > \$f; done"
+
+[Install]
+WantedBy=multi-user.target
+GP
+ln -sf ../gpu-profile.service $R/etc/systemd/system/multi-user.target.wants/gpu-profile.service
 mkdir -p $R/etc/sysctl.d
 echo 'vm.swappiness=100' > $R/etc/sysctl.d/99-t2s-perf.conf
 touch /go
