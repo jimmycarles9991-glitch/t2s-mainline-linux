@@ -188,10 +188,10 @@ index 6c7a39b7f..5f803ddb9 100644
 +obj-m += t2s_acpm_cpufreq.o
 diff --git a/drivers/cpufreq/t2s_acpm_cpufreq.c b/drivers/cpufreq/t2s_acpm_cpufreq.c
 new file mode 100644
-index 000000000..a5af03e77
+index 000000000..62997694a
 --- /dev/null
 +++ b/drivers/cpufreq/t2s_acpm_cpufreq.c
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,217 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * t2s_acpm_cpufreq.c - Galaxy S21+ (Exynos 2100) cpufreq over ACPM DVFS.
@@ -286,7 +286,15 @@ index 000000000..a5af03e77
 +	int ret;
 +
 +	if (!t2s_cpufreq_live_dvfs)
-+		return 0; /* display-only: never touch ACPM (v1 hung here) */
++		/*
++		 * Display-only: never touch ACPM (v1 hung here). Return
++		 * an error so the core leaves policy->cur at the initial
++		 * .get value (true boot OPP); returning 0 would let the
++		 * governor's fiction overwrite scaling_cur_freq.
++		 * (.get values are in-table, so the core's
++		 * NEED_INITIAL_FREQ_CHECK BUG_ON(ret) path is not taken.)
++		 */
++		return -EINVAL;
 +
 +	mutex_lock(&t2s_cpufreq_lock);
 +	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
