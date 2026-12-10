@@ -2122,7 +2122,7 @@ index 000000000..20200edd1
 +obj-$(CONFIG_DRM_EXYNOS2100_SCANOUT) += exynos2100_scanout.o
 diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 new file mode 100644
-index 000000000..283432184
+index 000000000..57320930c
 --- /dev/null
 +++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 @@ -0,0 +1,1110 @@
@@ -3059,7 +3059,7 @@ index 000000000..283432184
 +	ret = of_reserved_mem_device_init(dev);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "memory-region (shared-dma-pool) missing\n");
-+	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(64)); /* buffers/imports may live >4GiB (swiotlb) */
 +	if (ret)
 +		return ret;
 +
@@ -3236,6 +3236,47 @@ index 000000000..283432184
 +
 +MODULE_DESCRIPTION("Exynos2100 DECON0/DPP1 scanout-only DRM driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.h b/drivers/gpu/drm/panfrost/panfrost_device.h
+index 1fe1554f2..39f5f9729 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_device.h
++++ b/drivers/gpu/drm/panfrost/panfrost_device.h
+@@ -12,6 +12,9 @@
+ #include <linux/spinlock.h>
+ #include <drm/drm_auth.h>
+ #include <drm/drm_device.h>
++#include <drm/drm_crtc.h>
++#include <drm/drm_plane.h>
++#include <drm/drm_writeback.h>
+ #include <drm/drm_mm.h>
+ #include <drm/gpu_scheduler.h>
+ 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index 36cc2e67a..b7a22ddf5 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -15,6 +15,14 @@
+ #include <drm/panfrost_drm.h>
+ #include <drm/drm_debugfs.h>
+ #include <drm/drm_drv.h>
++#include <drm/drm_atomic.h>
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_plane.h>
++#include <drm/drm_writeback.h>
++#include <drm/drm_probe_helper.h>
++#include <drm/drm_gem.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_ioctl.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_syncobj.h>
+@@ -961,6 +969,7 @@ module_param_named(transparent_hugepage, panfrost_transparent_hugepage, bool, 04
+ MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (true = default)");
+ #endif
+ 
++
+ static int panfrost_probe(struct platform_device *pdev)
+ {
+ 	struct panfrost_device *pfdev;
 diff --git a/drivers/gpu/drm/panfrost/panfrost_features.h b/drivers/gpu/drm/panfrost/panfrost_features.h
 index 52f9d69f6..660f7cf37 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_features.h
