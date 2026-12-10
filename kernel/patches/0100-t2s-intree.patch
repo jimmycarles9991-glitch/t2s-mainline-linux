@@ -2143,10 +2143,10 @@ index 000000000..20200edd1
 +obj-$(CONFIG_DRM_EXYNOS2100_SCANOUT) += exynos2100_scanout.o
 diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
 new file mode 100644
-index 000000000..57320930c
+index 000000000..159036f48
 --- /dev/null
 +++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
-@@ -0,0 +1,1110 @@
+@@ -0,0 +1,1158 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Exynos2100 scanout-only DRM driver (DECON0 window 2 <- DPP DMA1).
@@ -2259,6 +2259,11 @@ index 000000000..57320930c
 +	u32 pend_addr, pend_size;
 +	unsigned int pend_frames, nlog;
 +	struct drm_pending_vblank_event *pend_ev;
++	/* queued flip, applied when pend completes (event_lock held) */
++	bool pend_next;
++	struct drm_framebuffer *pend_next_fb;
++	struct drm_pending_vblank_event *pend_next_ev;
++	u32 pend_next_addr, pend_next_size;
 +	ktime_t t_issue;
 +};
 +
@@ -2278,9 +2283,25 @@ index 000000000..57320930c
 +			 x->pend_addr, x->pend_size, why,
 +			 (long long)ktime_us_delta(ktime_get(), x->t_issue));
 +	}
-+	x->pend = false;
 +	x->pend_vbl = false;
 +	x->pend_ev = NULL;
++	if (x->pend_next) {
++		x->pend_next = false;
++		x->pend_addr = x->pend_next_addr;
++		x->pend_size = x->pend_next_size;
++		writel(x->pend_addr, x->dma + DMA_BASEADDR_Y8);
++		writel(x->pend_size, x->dma + DMA_SRC_SIZE);
++		writel(BIT(SCANOUT_WIN), x->decon + SHD_REG_UP_REQ);
++		drm_framebuffer_put(x->pend_next_fb);
++		x->pend_next_fb = NULL;
++		x->pend_ev = x->pend_next_ev;
++		x->pend_next_ev = NULL;
++		x->pend_frames = 0;
++		x->t_issue = ktime_get();
++		x->pend_vbl = (drm_crtc_vblank_get(crtc) == 0);
++	} else {
++		x->pend = false;
++	}
 +}
 +
 +static void x2100_check_latch(struct x2100 *x, bool done)
@@ -2669,8 +2690,27 @@ index 000000000..57320930c
 +		spin_unlock_irqrestore(&x->drm.event_lock, flags);
 +		return;
 +	}
-+	if (x->pend)
-+		x2100_finish(x, "superseded");
++	if (x->pend) {
++		/* Queue this flip for apply-at-completion instead of
++		 * superseding: firing the pending event early told
++		 * mutter a buffer was displayed that never was, breaking
++		 * buffer-age damage tracking (black strobing when a
++		 * frequently-repainting window forces recomposites). */
++		if (x->pend_next) {
++			drm_crtc_send_vblank_event(crtc, x->pend_next_ev);
++			drm_framebuffer_put(x->pend_next_fb);
++			x->pend_next_ev = NULL;
++			x->pend_next_fb = NULL;
++		}
++		x->pend_next = true;
++		drm_framebuffer_get(p->plane.state->fb);
++		x->pend_next_fb = p->plane.state->fb;
++		x->pend_next_ev = ev;
++		x->pend_next_addr = lower_32_bits(drm_fb_dma_get_gem_addr(p->plane.state->fb, p->plane.state, 0));
++		x->pend_next_size = (H << 16) | (p->plane.state->fb->pitches[0] / 4);
++		spin_unlock_irqrestore(&x->drm.event_lock, flags);
++		return;
++	}
 +	x2100_flip(x, p->plane.state);
 +	x->pend = true;
 +	x->pend_ev = ev;
@@ -2698,6 +2738,14 @@ index 000000000..57320930c
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&x->drm.event_lock, flags);
++	if (x->pend_next) {
++		if (x->pend_next_ev)
++			drm_crtc_send_vblank_event(&x->pipe.crtc, x->pend_next_ev);
++		drm_framebuffer_put(x->pend_next_fb);
++		x->pend_next_ev = NULL;
++		x->pend_next_fb = NULL;
++		x->pend_next = false;
++	}
 +	if (x->pend)
 +		x2100_finish(x, "disable");
 +	spin_unlock_irqrestore(&x->drm.event_lock, flags);

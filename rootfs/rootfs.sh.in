@@ -146,7 +146,7 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko 2>/dev/null || true"
+ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko live_dvfs=1 2>/dev/null || true"
 
 [Install]
 WantedBy=multi-user.target
