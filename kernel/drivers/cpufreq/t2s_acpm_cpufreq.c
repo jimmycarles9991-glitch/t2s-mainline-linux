@@ -43,31 +43,33 @@ struct t2s_cluster {
 	unsigned int max_cap_khz;	/* initial cpuinfo.max_freq cap */
 };
 
+/* v3: tables must be kHz for cpufreq core (v1/v2 used MHz numbers,
+ * so scaling_cur_freq read 1066 kHz = 0.00 GHz in monitors). */
 static const unsigned int t2s_freq_cl0[] = {
-	177, 266, 400, 533, 650, 754, 858, 962,
-	1066, 1170, 1274, 1378, 1482, 1586, 1690, 1794,
-	1898, 2002, 2106, 2210, 2314, 2392,
+	177000, 266000, 400000, 533000, 650000, 754000, 858000, 962000,
+	1066000, 1170000, 1274000, 1378000, 1482000, 1586000, 1690000,
+	1794000, 1898000, 2002000, 2106000, 2210000, 2314000, 2392000,
 };
 static const unsigned int t2s_freq_cl1[] = {
-	177, 266, 400, 533, 624, 728, 832, 936,
-	1040, 1144, 1248, 1352, 1456, 1560, 1664, 1768,
-	1872, 1976, 2080, 2184, 2288, 2392, 2496, 2600,
-	2704, 2808, 2912, 2990,
+	177000, 266000, 400000, 533000, 624000, 728000, 832000, 936000,
+	1040000, 1144000, 1248000, 1352000, 1456000, 1560000, 1664000,
+	1768000, 1872000, 1976000, 2080000, 2184000, 2288000, 2392000,
+	2496000, 2600000, 2704000, 2808000, 2912000, 2990000,
 };
 static const unsigned int t2s_freq_cl2[] = {
-	177, 266, 400, 533, 624, 728, 832, 936,
-	1040, 1144, 1248, 1352, 1456, 1560, 1664, 1768,
-	1872, 1976, 2080, 2184, 2288, 2392, 2496, 2600,
-	2704, 2808, 2912, 2990,
+	177000, 266000, 400000, 533000, 624000, 728000, 832000, 936000,
+	1040000, 1144000, 1248000, 1352000, 1456000, 1560000, 1664000,
+	1768000, 1872000, 1976000, 2080000, 2184000, 2288000, 2392000,
+	2496000, 2600000, 2704000, 2808000, 2912000, 2990000,
 };
 
 static struct t2s_cluster t2s_clusters[] = {
 	{ .acpm_id = 2, .lo = 0, .hi = 3, .freqs = t2s_freq_cl0,
-	  .nfreqs = ARRAY_SIZE(t2s_freq_cl0), .cur_khz = 1066, .max_cap_khz = 1482 },
+	  .nfreqs = ARRAY_SIZE(t2s_freq_cl0), .cur_khz = 1066000, .max_cap_khz = 1482000 },
 	{ .acpm_id = 3, .lo = 4, .hi = 6, .freqs = t2s_freq_cl1,
-	  .nfreqs = ARRAY_SIZE(t2s_freq_cl1), .cur_khz = 1040, .max_cap_khz = 1560 },
+	  .nfreqs = ARRAY_SIZE(t2s_freq_cl1), .cur_khz = 1040000, .max_cap_khz = 1560000 },
 	{ .acpm_id = 4, .lo = 7, .hi = 7, .freqs = t2s_freq_cl2,
-	  .nfreqs = ARRAY_SIZE(t2s_freq_cl2), .cur_khz = 1040, .max_cap_khz = 1560 },
+	  .nfreqs = ARRAY_SIZE(t2s_freq_cl2), .cur_khz = 1040000, .max_cap_khz = 1560000 },
 };
 
 static struct t2s_cluster *t2s_cluster_for_cpu(unsigned int cpu)
