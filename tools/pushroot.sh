@@ -30,6 +30,11 @@ for i in $(seq 1 300); do
       sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/../mesa/mesa-g78.tgz" root@10.21.0.2:/tmp/ 2>/dev/null
       sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'tar xzf /tmp/mesa-g78.tgz -C /opt && echo mesa-g78 installed at /opt/mesa-g78' 2>/dev/null
     fi
+    if [ -f "$(dirname "$0")/nvtop" ]; then
+      echo "[push] installing nvtop (Mali GPU monitor)..."
+      sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/nvtop" "$(dirname "$0")/nvtop.desktop" root@10.21.0.2:/tmp/ 2>/dev/null
+      sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'install -m755 /tmp/nvtop /usr/local/bin/nvtop; mkdir -p /usr/local/share/applications; install -m644 /tmp/nvtop.desktop /usr/local/share/applications/nvtop.desktop; echo nvtop installed' 2>/dev/null
+    fi
     exit 0; }
   sleep 1
 done

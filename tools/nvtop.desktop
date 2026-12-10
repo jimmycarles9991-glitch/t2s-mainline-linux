@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=nvtop (GPU)
+Comment=Mali-G78 GPU usage (Panfrost fdinfo)
+Exec=/usr/local/bin/nvtop
+Terminal=true
+Type=Application
+Categories=System;Monitor;
+Icon=utilities-system-monitor
