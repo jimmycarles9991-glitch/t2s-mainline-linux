@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Digital audio interface (UAIF) of the Samsung Exynos2100 ABOX audio block.
+ * Adapted from nyl's Exynos2400 driver.
+ */
+
+#include <linux/bitfield.h>
+#include <linux/regmap.h>
+#include <sound/pcm.h>
+#include <sound/pcm_params.h>
+#include <sound/soc.h>
+
+#include "exynos2100-abox2.h"
+#include "exynos2100-abox2-reg.h"
+
+/* Format of the samples that the mixers of the SPUS work with */
+static unsigned int abox_sample_format(unsigned int width, unsigned int channels)
+{
+	return ((width / 8 - 1) << 3) | (channels - 1);
+}
+
+static int abox_uaif_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+	unsigned int uaif = ABOX2100_UAIF_BASE(abox->path->uaif);
+	u32 ctrl0 = 0, ctrl1 = 0;
+
+	switch (fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) {
+	case SND_SOC_DAIFMT_BP_FP:
+		ctrl0 |= ABOX2100_UAIF_CTRL0_MODE;
+		break;
+	case SND_SOC_DAIFMT_BC_FC:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
+	case SND_SOC_DAIFMT_I2S:
+		break;
+	case SND_SOC_DAIFMT_DSP_A:
+		ctrl1 |= ABOX2100_UAIF_CTRL1_WS_MODE;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* The polarity of the bit clock is inverted in the register */
+	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
+	case SND_SOC_DAIFMT_NB_NF:
+		ctrl1 |= ABOX2100_UAIF_CTRL1_BCLK_POLARITY;
+		break;
+	case SND_SOC_DAIFMT_NB_IF:
+		ctrl1 |= ABOX2100_UAIF_CTRL1_BCLK_POLARITY | ABOX2100_UAIF_CTRL1_WS_POLAR;
+		break;
+	case SND_SOC_DAIFMT_IB_NF:
+		break;
+	case SND_SOC_DAIFMT_IB_IF:
+		ctrl1 |= ABOX2100_UAIF_CTRL1_WS_POLAR;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL0,
+			   ABOX2100_UAIF_CTRL0_MODE, ctrl0);
+	regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL1,
+			   ABOX2100_UAIF_CTRL1_WS_MODE | ABOX2100_UAIF_CTRL1_BCLK_POLARITY |
+			   ABOX2100_UAIF_CTRL1_WS_POLAR, ctrl1);
+
+	return 0;
+}
+
+static int abox_uaif_startup(struct snd_pcm_substream *substream,
+			     struct snd_soc_dai *dai)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+
+	return clk_prepare_enable(abox->bclk);
+}
+
+static void abox_uaif_shutdown(struct snd_pcm_substream *substream,
+			       struct snd_soc_dai *dai)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+
+	clk_disable_unprepare(abox->bclk);
+}
+
+static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
+			       struct snd_pcm_hw_params *params,
+			       struct snd_soc_dai *dai)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+	const struct abox_path *path = abox->path;
+	unsigned int uaif = ABOX2100_UAIF_BASE(path->uaif);
+	unsigned int width = params_physical_width(params);
+	unsigned int channels = params_channels(params);
+	unsigned int format = abox_sample_format(width, channels);
+	u32 ctrl1;
+	int ret;
+
+	ret = clk_set_rate(abox->bclk, snd_soc_params_to_bclk(params));
+	if (ret)
+		return ret;
+
+	ctrl1 = FIELD_PREP(ABOX2100_UAIF_CTRL1_FORMAT, format) |
+		FIELD_PREP(ABOX2100_UAIF_CTRL1_SLOT_MAX, channels - 1) |
+		FIELD_PREP(ABOX2100_UAIF_CTRL1_SBIT_MAX, width - 1) |
+		FIELD_PREP(ABOX2100_UAIF_CTRL1_VALID_STR, width - 1) |
+		FIELD_PREP(ABOX2100_UAIF_CTRL1_VALID_END, width - 1);
+	regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL1,
+			   ABOX2100_UAIF_CTRL1_FORMAT | ABOX2100_UAIF_CTRL1_SLOT_MAX |
+			   ABOX2100_UAIF_CTRL1_SBIT_MAX | ABOX2100_UAIF_CTRL1_VALID_STR |
+			   ABOX2100_UAIF_CTRL1_VALID_END, ctrl1);
+
+	/* Both the mixers of the SPUS work with this format */
+	regmap_update_bits(abox->regmap, ABOX2100_SPUS_CTRL_MIXP_FORMAT,
+			   ABOX2100_MIXP_FORMAT | ABOX2100_STMIX_FORMAT,
+			   FIELD_PREP(ABOX2100_MIXP_FORMAT, format) |
+			   FIELD_PREP(ABOX2100_STMIX_FORMAT, format));
+
+	regmap_write(abox->regmap, ABOX2100_SPUS_CTRL_SIFS_CH_SEL0, GENMASK(channels - 1, 0));
+	regmap_update_bits(abox->regmap, ABOX2100_SPUS_CTRL_SIFS_CH_CTRL0,
+			   ABOX2100_SIFS_CH_NUM_MASK(path->sifs) | ABOX2100_SIFS_CH_EN(path->sifs),
+			   ((channels - 1) << (8 * path->sifs)) |
+			   ABOX2100_SIFS_CH_EN(path->sifs));
+
+	ret = abox2100_send_config(abox, ABOX_CONFIG_SIFS_RATE(path->sifs),
+				       params_rate(params), 0);
+	if (ret)
+		return ret;
+
+	return abox2100_send_config(abox, ABOX_CONFIG_SIFS_FORMAT(path->sifs),
+					params_width(params), channels);
+}
+
+static int abox_uaif_mute_stream(struct snd_soc_dai *dai, int mute, int direction)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+	unsigned int uaif = ABOX2100_UAIF_BASE(abox->path->uaif);
+
+	if (!mute)
+		regmap_write(abox->regmap, uaif + ABOX2100_UAIF_SPK_VOL_FACTOR,
+			     ABOX2100_UAIF_SPK_VOL_UNITY);
+
+	return regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL0,
+				  ABOX2100_UAIF_CTRL0_SPK_ENABLE,
+				  mute ? 0 : ABOX2100_UAIF_CTRL0_SPK_ENABLE);
+}
+
+const struct snd_soc_dai_ops abox2100_uaif_dai_ops = {
+	.startup = abox_uaif_startup,
+	.shutdown = abox_uaif_shutdown,
+	.set_fmt = abox_uaif_set_fmt,
+	.hw_params = abox_uaif_hw_params,
+	.mute_stream = abox_uaif_mute_stream,
+	.no_capture_mute = 1,
+};

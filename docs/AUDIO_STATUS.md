@@ -109,4 +109,30 @@ The two CS35L41 amps at I2C addresses `4-0040` and `4-0041` previously timed out
 13. #64 (`boot-mainline64ratelimit.img`, Image SHA df6dfaaa…6471, kernel): restored samsung,aux (full audio DTB) + ratelimited the route-failure prints (soc-dapm.c + soc-topology.c). Theory: ~500 failed routes x 2 console lines to fbcon at 4.1s held console_sem so long the console looked frozen / deadlocked. If it still freezes, next bisect: samsung,aux = <&abox_effect> only vs <&abox_tplg> only, then instrument abox_tplg_complete/manifest.
 14. Known cosmetic: `pcmc clocks absent, pcmc disabled` - our clock-names differ from stock (cpu/dmic vs cp_pcmc/aud_pcmc); revisit only if DMIC/PCMC paths are needed.
 
-Current audio outcome: **not working yet**.
+15. 2026-12-13 (BYPASS + INJECTION session): two tracks advanced, neither audible yet.
+    - REMAP_MASK crack (rproc path): boot-type peek at SRAM 0x159ffc external-aborted
+      because ABOX_REMAP_MASK read 0xfff00000 (1MB window) after AUD power cycles;
+      vendor patch writes 0xffe00000. With it, both Calliope cores execute crt0.
+      The firmware's first DRAM fetch (memset via PLT in crt0's GIC-init helper)
+      still external-aborts despite a verified-correct mainline SysMMU table —
+      the SysMMU is EL3-owned/secure on E2100 as on E990 (z3s). Firmware
+      page-table injection (z3s recipe: hook builder exits at SRAM 0x3210 /
+      core1 0x3511c, add phys−IOVA delta 0x0d800000 to DRAM-window L1 section
+      descriptors) gets DRAM code executing, but the SoC hard-wedges ~1s after
+      core release in all variants (both cores injected, GIC-skip, short poll).
+      Parked; code lives in `kernel/drivers/abox2100/` (remoteproc + ASoC trio).
+    - Bypass (`kernel/drivers/t2s-abox-bypass/`): RDMA3 streams a verified
+      nonzero buffer, CS35L41 amps power/clock (PUP lock, ASP RX enables at
+      0x4800 — set them raw over I2C; DAPM never runs), UAIF2 clocks reach the
+      amps (stream-start pop heard). But paced MIXP→SIFS0→UAIF2 flow never
+      establishes: MIXP sync is DSP-firmware-managed; dummy-start bursts reach
+      UAIF2 (overflow + hiss) proving the downstream link, while every paced
+      variant tried (SYNC_CTRL/EN/RESTART, ticks, FC3 variants, CNT kicks)
+      stays silent or stalls RDMA3. SIFS_CNT0 stock is 0 for the UAIF-fed
+      speaker path (Android dumps omit zero regs). Full SFR diff vs Android
+      playback dump (`artifacts/android-audio-dump/abox-sfr-play.txt`) shows
+      our ABOX regs match except REMAP_MASK (0x28) and DYN_CLOCK_OFF2 (0x38),
+      both now set to stock at init. RDMA0/RDMA1 direct routes do not start
+      on E2100 (only RDMA3 is live without the DSP).
+
+Current audio outcome: **not working yet** (pop/buzz only; no clean tone on either path).

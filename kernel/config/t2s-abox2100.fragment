@@ -1,0 +1,10 @@
+# t2s ABOX2100: nyl-style remoteproc Calliope boot + minimal ASoC component.
+# Drivers are modules for SSH iteration; vendor ABOX stack and the broken
+# firmware-less port are disabled for this test configuration.
+CONFIG_REMOTEPROC=y
+CONFIG_EXYNOS2100_ABOX_REMOTEPROC=m
+CONFIG_SND_SOC_SAMSUNG=y
+CONFIG_SND_SOC_EXYNOS2100_ABOX2=m
+CONFIG_SND_SIMPLE_CARD=y
+# CONFIG_SND_SOC_SAMSUNG_ABOX is not set
+# CONFIG_SND_SOC_SAMSUNG_EXYNOS2100_ABOX is not set

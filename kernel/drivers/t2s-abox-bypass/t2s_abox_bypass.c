@@ -163,16 +163,27 @@ static void dump_all(const char *tag)
 	pr_info("t2s-bypass %s: [stage done]\n", tag);
 }
 
+static const s32 sine48[48] = {
+	0, 17518928, 34738104, 51362900, 67108863, 81706575,
+	94906265, 106482082, 116235962, 124001011, 129644369, 133069476,
+	134217728, 133069476, 129644369, 124001011, 116235962, 106482082,
+	94906265, 81706575, 67108863, 51362900, 34738104, 17518928,
+	0, -17518928, -34738104, -51362900, -67108863, -81706575,
+	-94906265, -106482082, -116235962, -124001011, -129644369, -133069476,
+	-134217728, -133069476, -129644369, -124001011, -116235962, -106482082,
+	-94906265, -81706575, -67108864, -51362900, -34738104, -17518928,
+};
+
 static void fill_tone(void)
 {
-	/* S32 interleaved 4ch, square-ish 440 Hz: period 109 frames (~440.4 Hz),
-	 * amplitude 0x10000000 (1/8 FS... 0x10000000/0x80000000 = 12.5%). */
+	/* S32 interleaved 4ch, 1 kHz sine @48k, amp 0x08000000 (-24 dBFS).
+	 * Low level: no amp protection on the bypass path. */
 	s32 *p = buf;
 	size_t frames = BUF_BYTES / (4 * sizeof(s32));
 	size_t i;
 
 	for (i = 0; i < frames; i++) {
-		s32 v = ((i % 109) < 54) ? 0x10000000 : -0x10000000;
+		s32 v = sine48[i % 48];
 		int ch;
 
 		for (ch = 0; ch < 4; ch++)
@@ -361,14 +372,14 @@ static int do_run(void)
 	writel(0x1bcdf7df, sfr + R_UAIF2_CTRL1);
 	writel(0x01880014, sfr + R_UAIF2_CTRL0);
 
-	/* Tone: S24 in 32-bit slots, 2ch, 440 Hz square, 12.5% FS */
+	/* Tone: S24 in 32-bit slots, 2ch, 1 kHz sine, peak 0x100000 */
 	{
 		s32 *p = buf;
 		size_t frames = BUF_BYTES / (2 * sizeof(s32));
 		size_t i;
 
 		for (i = 0; i < frames; i++) {
-			s32 val = ((i % 109) < 54) ? 0x100000 : -0x100000;
+			s32 val = sine48[i % 48] >> 7;
 
 			p[i * 2] = val;
 			p[i * 2 + 1] = val;

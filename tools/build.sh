@@ -382,6 +382,13 @@ cp ../kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c drivers/leds/t2s_s2mpb02_
 cp ../kernel/drivers/dp-out/t2s_dp_probe.c drivers/gpu/drm/t2s_dp_probe.c
 cp ../kernel/drivers/cpufreq/t2s_acpm_cpufreq.c drivers/cpufreq/t2s_acpm_cpufreq.c
 cp ../kernel/drivers/sound/exynos2100-abox.c sound/soc/samsung/exynos2100-abox.c
+cp ../kernel/drivers/abox2100/exynos2100_abox_rproc.c drivers/remoteproc/exynos2100_abox_rproc.c
+cp ../kernel/drivers/abox2100/exynos2100_abox.h include/linux/remoteproc/exynos2100_abox.h
+cp ../kernel/drivers/abox2100/exynos2100-abox2-core.c sound/soc/samsung/exynos2100-abox2-core.c
+cp ../kernel/drivers/abox2100/exynos2100-abox2-pcm.c sound/soc/samsung/exynos2100-abox2-pcm.c
+cp ../kernel/drivers/abox2100/exynos2100-abox2-uaif.c sound/soc/samsung/exynos2100-abox2-uaif.c
+cp ../kernel/drivers/abox2100/exynos2100-abox2.h sound/soc/samsung/exynos2100-abox2.h
+cp ../kernel/drivers/abox2100/exynos2100-abox2-reg.h sound/soc/samsung/exynos2100-abox2-reg.h
 cp ../kernel/drivers/max77705-muic/t2s_max77705_muic.c drivers/soc/samsung/t2s_max77705_muic.c
 grep -q T2S_CS40L2X drivers/input/misc/Kconfig || printf 'config T2S_CS40L2X\n\tbool "t2s cs40l2x deps"\n\tselect FW_LOADER\n\tselect FW_CS_DSP\n' >> drivers/input/misc/Kconfig
 sed -i '/^obj-y += cs40l2x_s1\.o$/d' drivers/input/misc/Makefile
@@ -422,6 +429,7 @@ scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-perf.fragment
 # 0.4s across three attempts; load .ko from systemd instead.
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dvfs.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-bypass.fragment
+scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-abox2100.fragment
 # v89: no t2s-v84-nodrm.fragment - DRM, Panfrost and the scanout driver stay on.
 \$M olddefconfig
 # v89: DRM/GPU back on (GDM needs /dev/dri). All four must be =y.
@@ -431,8 +439,9 @@ done
 grep -qE "^CONFIG_EXYNOS_IOMMU=y" .config || { echo "FATAL: EXYNOS_IOMMU not in .config"; grep -nE "CONFIG_(IOMMU_SUPPORT|EXYNOS_IOMMU|COMPILE_TEST|ARCH_EXYNOS|WERROR)[= ]" .config; exit 1; }
 # (cpufreq FATAL check removed with the park above)
 grep -qE '^CONFIG_INPUT_CS40L2X=y$' .config || { echo "FATAL: INPUT_CS40L2X not enabled"; exit 1; }
-grep -qE '^CONFIG_SND_SOC_SAMSUNG_ABOX=[ym]$' .config || { echo "FATAL: SND_SOC_SAMSUNG_ABOX not enabled"; exit 1; }
-grep -qE '^CONFIG_SND_SOC_EXYNOS2100_MADERA=[ym]$' .config || { echo "FATAL: SND_SOC_EXYNOS2100_MADERA not enabled"; exit 1; }
+# vendor ABOX intentionally disabled for abox2100 (nyl-style) test builds
+grep -qE '^CONFIG_SND_SOC_SAMSUNG_ABOX=[ym]$' .config || echo "WARN: SND_SOC_SAMSUNG_ABOX not enabled (abox2100 test config)"
+grep -qE '^CONFIG_SND_SOC_EXYNOS2100_MADERA=[ym]$' .config || echo "WARN: SND_SOC_EXYNOS2100_MADERA not enabled (simple-audio-card in abox2100 config)"
 grep -qE '^CONFIG_SND_SOC_CS35L41_I2C=y$' .config || { echo "FATAL: SND_SOC_CS35L41_I2C not enabled"; exit 1; }
 export KBUILD_MODPOST_WARN=1
 \$M -k -j"\$(nproc)" Image
