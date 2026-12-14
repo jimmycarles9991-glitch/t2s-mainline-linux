@@ -23,6 +23,7 @@
 #include <sound/soc.h>
 
 #include "exynos2100-abox2.h"
+
 #include "exynos2100-abox2-reg.h"
 
 static bool direct_rdma = true;
@@ -49,6 +50,25 @@ static const struct snd_pcm_hardware abox_pcm_hardware = {
 	.periods_min = 2,
 	.periods_max = 32,
 };
+
+static const struct snd_pcm_hardware abox_pcm_hardware_capture = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+		SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.rates = SNDRV_PCM_RATE_48000,
+	.rate_min = 48000,
+	.rate_max = 48000,
+	.channels_min = 2,
+	.channels_max = 2,
+	.buffer_bytes_max = ABOX_PCM_BUFFER_SIZE,
+	.period_bytes_min = 128,
+	.period_bytes_max = ABOX_PCM_PERIOD_MAX,
+	.periods_min = 2,
+	.periods_max = 32,
+};
+
+/* WDMA1 (capture) constants: NSRC1 <- UAIF6, stock rec-dump route */
+#define ABOX_WDMA1_IOVA		0x92100000U
 
 static int abox_pcm_send(struct abox *abox, enum abox_pcm_msg type,
 			 u32 param1, u32 param2, u32 param3, u32 param4)
@@ -126,6 +146,30 @@ static int abox_pcm_new(struct snd_soc_component *component,
 					    component->dev, ABOX_PCM_BUFFER_SIZE);
 }
 
+/*
+ * Delayed capture start: UAIF6 must not enable before the SLIF inputs
+ * unmute (decimator settle, +50 ms in the SLIF driver) or its FIFO
+ * underflows and ERROR_OF_MIC latches with WDMA starved. Enable
+ * WDMA + UAIF6 MIC at +100 ms, after the LIF is already streaming.
+ */
+static void abox_capture_start_work(struct work_struct *work)
+{
+	struct abox *abox = container_of(work, struct abox, capture_start_work.work);
+	unsigned int wdma = ABOX2100_WDMA_BASE(1);
+	unsigned int uaif6 = ABOX2100_UAIF_BASE(6);
+
+	regmap_update_bits(abox->regmap, wdma + ABOX2100_WDMA_CTRL,
+			   ABOX2100_RDMA_CTRL_ENABLE,
+			   ABOX2100_RDMA_CTRL_ENABLE);
+	regmap_update_bits(abox->regmap, uaif6 + ABOX2100_UAIF_CTRL0,
+			   ABOX2100_UAIF_CTRL0_MIC_ENABLE |
+			   ABOX2100_UAIF_CTRL0_MODE |
+			   BIT(4) /* DATA_MODE */,
+			   ABOX2100_UAIF_CTRL0_MIC_ENABLE | BIT(4));
+	hrtimer_start(&abox->period_timer, abox->period_ns, HRTIMER_MODE_REL);
+	dev_info(abox->dev, "capture delayed start done\n");
+}
+
 static int abox_pcm_open(struct snd_soc_component *component,
 			 struct snd_pcm_substream *substream)
 {
@@ -136,6 +180,35 @@ static int abox_pcm_open(struct snd_soc_component *component,
 	if (!dmab->area || dmab->bytes < ABOX_PCM_BUFFER_SIZE ||
 	    !IS_ALIGNED(dmab->addr, PAGE_SIZE))
 		return -ENOMEM;
+
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		/* AP-direct capture only (DSP IPC capture is future work) */
+		abox->use_direct_rdma = true;
+		abox2100_unlock_stage2(abox);
+		abox2100_init_hw(abox);
+		if (abox->rproc) {
+			abox->buf_iova = ABOX_WDMA1_IOVA;
+			ret = abox_map_buffer(abox->rproc, abox->buf_iova,
+					      dmab->addr, ABOX_PCM_BUFFER_SIZE);
+			if (ret)
+				return ret;
+		} else {
+			abox->buf_iova = (u32)dmab->addr;
+		}
+		snd_soc_set_runtime_hwparams(substream, &abox_pcm_hardware_capture);
+		snd_pcm_hw_constraint_step(substream->runtime, 0,
+					   SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 64);
+		snd_pcm_hw_constraint_step(substream->runtime, 0,
+					   SNDRV_PCM_HW_PARAM_BUFFER_BYTES, 64);
+		hrtimer_setup(&abox->period_timer, abox_pcm_period_timer,
+			      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+		INIT_DELAYED_WORK(&abox->capture_start_work,
+				  abox_capture_start_work);
+		abox->substream = substream;
+		abox->hw_ptr = 0;
+		abox->sw_pos = 0;
+		return 0;
+	}
 
 	abox->use_direct_rdma = direct_rdma || !abox->rproc;
 
@@ -239,6 +312,36 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 	abox->dma_format = format;
 	abox->period_bytes = params_period_bytes(params);
 
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		dev_info(abox->dev, "capture hw_params enter\n");
+		/* NSRC1 route (stock rec dump values): UAIF6 -> NSRC1
+		 * (ASRC bypassed in FC) -> SIFM1 -> WDMA1. SIFM1 CH_NUM=1
+		 * (2ch), EN=0 as stock (CH_SEL=0). */
+		regmap_update_bits(abox->regmap, ABOX2100_ROUTE_CTRL3,
+				   GENMASK(12, 8), 14U << 8);
+		regmap_update_bits(abox->regmap, ABOX2100_SPUM_CTRL_FC0,
+				   0xffffU << 16, 1U << 20);
+		regmap_write(abox->regmap, ABOX2100_SPUM_SBANK_NSRC(1),
+			     0x02000200);
+		regmap_write(abox->regmap, ABOX2100_SPUM_SBANK_ASRC(2),
+			     0x022014e0);
+		regmap_update_bits(abox->regmap, ABOX2100_SPUM_CTRL_ASRC_ID0,
+				   0xff00U, 2U << 8);
+		regmap_update_bits(abox->regmap,
+				   ABOX2100_SPUM_CTRL_SIFM_CH_CTRL0,
+				   0xf00U, 1U << 8);
+		/* ASRC2 sync config (inactive with FC ASRC=0; stock values) */
+		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x00, 0x0ff000bc);
+		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x10, 0x00010000);
+		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x14, 0x00000ccc);
+		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x18, 0x00010000);
+		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x1c, 0x00000ccc);
+		abox->period_ns = ns_to_ktime(div_u64((u64)params_period_size(params) *
+						      NSEC_PER_SEC,
+						      params_rate(params)));
+		return 0;
+	}
+
 	if (abox->use_direct_rdma) {
 		unsigned int sifs = abox->path->sifs;
 
@@ -280,6 +383,46 @@ static int abox_pcm_prepare(struct snd_soc_component *component,
 
 	abox->hw_ptr = 0;
 	abox->sw_pos = 0;
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		dev_info(abox->dev, "capture prepare enter\n");
+		unsigned int wdma = ABOX2100_WDMA_BASE(1);
+		size_t bytes = snd_pcm_lib_buffer_bytes(substream);
+		u32 ctrl0 = 0;
+
+		dev_info(abox->dev, "cap prep: rd ctrl\n");
+		regmap_read(abox->regmap, wdma + ABOX2100_WDMA_CTRL, &ctrl0);
+		dev_info(abox->dev, "cap prep: ctrl=%08x\n", ctrl0);
+		ctrl0 &= ~ABOX2100_RDMA_CTRL_ENABLE;
+		ctrl0 = (ctrl0 & ~ABOX2100_RDMA_CTRL_FORMAT) |
+			FIELD_PREP(ABOX2100_RDMA_CTRL_FORMAT, abox->dma_format) |
+			ABOX2100_RDMA_CTRL_BUF_UPDATE |
+			FIELD_PREP(ABOX2100_RDMA_CTRL_BURST_LEN, 4);
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_CTRL, ctrl0);
+		dev_info(abox->dev, "cap prep: wr str\n");
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_BUF_STR,
+			     abox->buf_iova);
+		dev_info(abox->dev, "cap prep: str done\n");
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_BUF_END,
+			     abox->buf_iova + bytes);
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_BUF_OFFSET,
+			     abox->period_bytes);
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_STR_POINT,
+			     abox->buf_iova);
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_VOL_FACTOR,
+			     ABOX2100_RDMA_VOL_UNITY);
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_VOL_CHANGE,
+			     0x10000);
+		{
+			u32 rb = 0;
+
+			regmap_read(abox->regmap, wdma + ABOX2100_WDMA_CTRL, &rb);
+			dev_info(abox->dev, "cap prep ctrl readback=%08x\n", rb);
+		}
+		regmap_write(abox->regmap, wdma + ABOX2100_WDMA_BIT_CTRL,
+			     1U << 16);
+		dev_info(abox->dev, "cap prep: done\n");
+		return 0;
+	}
 	if (abox->use_direct_rdma) {
 		/* Program the ring (pulpoff E990 prepare): END exclusive,
 		 * OFFSET is the period size, STR_POINT the start. */
@@ -330,17 +473,48 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream, int cmd)
 {
 	struct abox *abox = snd_soc_component_get_drvdata(component);
-	unsigned int rdma = ABOX2100_RDMA_BASE(abox->path->rdma);
+	unsigned int rdma = substream->stream == SNDRV_PCM_STREAM_CAPTURE ?
+		ABOX2100_WDMA_BASE(1) : ABOX2100_RDMA_BASE(abox->path->rdma);
 	u32 val;
 
-	if (abox->use_direct_rdma) {
+	dev_info(abox->dev, "trig fn enter\n");
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		switch (cmd) {
 		case SNDRV_PCM_TRIGGER_START:
 		case SNDRV_PCM_TRIGGER_RESUME:
 		case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+			schedule_delayed_work(&abox->capture_start_work,
+					      msecs_to_jiffies(100));
+			return 0;
+		case SNDRV_PCM_TRIGGER_STOP:
+		case SNDRV_PCM_TRIGGER_SUSPEND:
+		case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+			cancel_delayed_work_sync(&abox->capture_start_work);
+			hrtimer_try_to_cancel(&abox->period_timer);
+			regmap_update_bits(abox->regmap,
+					   ABOX2100_WDMA_BASE(1) + ABOX2100_WDMA_CTRL,
+					   ABOX2100_RDMA_CTRL_ENABLE, 0);
+			return 0;
+		default:
+			return -EINVAL;
+		}
+	}
+	if (abox->use_direct_rdma) {
+		dev_info(abox->dev, "trig enter\n");
+		switch (cmd) {
+		case SNDRV_PCM_TRIGGER_START:
+		case SNDRV_PCM_TRIGGER_RESUME:
+		case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+			dev_info(abox->dev, "trig wdma enable wr\n");
 			regmap_update_bits(abox->regmap, rdma + ABOX2100_RDMA_CTRL,
 					   ABOX2100_RDMA_CTRL_ENABLE,
 					   ABOX2100_RDMA_CTRL_ENABLE);
+			{
+				u32 rb = 0;
+
+				regmap_read(abox->regmap, rdma + ABOX2100_RDMA_CTRL, &rb);
+				dev_info(abox->dev, "trig ctrl readback=%08x\n", rb);
+			}
 			hrtimer_start(&abox->period_timer, abox->period_ns,
 				      HRTIMER_MODE_REL);
 			return 0;
@@ -389,6 +563,20 @@ static snd_pcm_uframes_t abox_pcm_pointer(struct snd_soc_component *component,
 	u32 ptr = abox->hw_ptr;
 	unsigned int status;
 
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		regmap_read(abox->regmap, ABOX2100_WDMA_BASE(1) + ABOX2100_WDMA_STATUS,
+			    &status);
+		if (status & ABOX2100_RDMA_STATUS_PROGRESS) {
+			unsigned int pos;
+
+			pos = FIELD_GET(ABOX2100_RDMA_STATUS_RBUF_OFFSET, status) *
+			      abox->period_bytes +
+			      FIELD_GET(ABOX2100_RDMA_STATUS_RBUF_CNT, status) * 16;
+			return bytes_to_frames(substream->runtime,
+					       pos % snd_pcm_lib_buffer_bytes(substream));
+		}
+		return bytes_to_frames(substream->runtime, abox->sw_pos);
+	}
 	if (abox->use_direct_rdma) {
 		/* v3.1 STATUS: period index + 16-byte units in period */
 		regmap_read(abox->regmap, rdma + ABOX2100_RDMA_STATUS, &status);

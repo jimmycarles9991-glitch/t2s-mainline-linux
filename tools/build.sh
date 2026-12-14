@@ -389,6 +389,12 @@ cp ../kernel/drivers/abox2100/exynos2100-abox2-pcm.c sound/soc/samsung/exynos210
 cp ../kernel/drivers/abox2100/exynos2100-abox2-uaif.c sound/soc/samsung/exynos2100-abox2-uaif.c
 cp ../kernel/drivers/abox2100/exynos2100-abox2.h sound/soc/samsung/exynos2100-abox2.h
 cp ../kernel/drivers/abox2100/exynos2100-abox2-reg.h sound/soc/samsung/exynos2100-abox2-reg.h
+cp ../kernel/drivers/sound/exynos2100-vts-slif.c sound/soc/samsung/exynos2100-vts-slif.c
+cp ../kernel/drivers/sound/t2s-audio-machine.c sound/soc/samsung/t2s-audio-machine.c
+grep -q EXYNOS2100_VTS_SLIF sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_EXYNOS2100_VTS_SLIF\n\ttristate "Samsung Exynos2100 VTS serial LIF (DMIC to ABOX)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
+grep -q exynos2100-vts-slif sound/soc/samsung/Makefile || echo 'obj-\$(CONFIG_SND_SOC_SAMSUNG_EXYNOS2100_VTS_SLIF) += exynos2100-vts-slif.o' >> sound/soc/samsung/Makefile
+grep -q SND_SOC_SAMSUNG_T2S_AUDIO sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_T2S_AUDIO\n\ttristate "Samsung Galaxy S21+ sound card (t2s-audio)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
+grep -q t2s-audio-machine sound/soc/samsung/Makefile || echo 'obj-\$(CONFIG_SND_SOC_SAMSUNG_T2S_AUDIO) += t2s-audio-machine.o' >> sound/soc/samsung/Makefile
 cp ../kernel/drivers/max77705-muic/t2s_max77705_muic.c drivers/soc/samsung/t2s_max77705_muic.c
 grep -q T2S_CS40L2X drivers/input/misc/Kconfig || printf 'config T2S_CS40L2X\n\tbool "t2s cs40l2x deps"\n\tselect FW_LOADER\n\tselect FW_CS_DSP\n' >> drivers/input/misc/Kconfig
 sed -i '/^obj-y += cs40l2x_s1\.o$/d' drivers/input/misc/Makefile
@@ -453,6 +459,10 @@ cp sound/soc/samsung/snd-soc-exynos2100-abox2.ko ../artifacts/ 2>/dev/null || tr
 cp sound/soc/samsung/snd-soc-exynos2100-abox2.ko ../tools/ 2>/dev/null || true
 cp drivers/remoteproc/exynos2100_abox_rproc.ko ../artifacts/ 2>/dev/null || true
 cp drivers/remoteproc/exynos2100_abox_rproc.ko ../tools/ 2>/dev/null || true
+cp sound/soc/samsung/t2s-audio-machine.ko ../artifacts/ 2>/dev/null || true
+cp sound/soc/samsung/t2s-audio-machine.ko ../tools/ 2>/dev/null || true
+cp sound/soc/samsung/exynos2100-vts-slif.ko ../artifacts/ 2>/dev/null || true
+cp sound/soc/samsung/exynos2100-vts-slif.ko ../tools/ 2>/dev/null || true
 gcc -E -nostdinc -undef -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes \\
   ../kernel/dts/exynos2100-t2s-firstlight-v113.dts | dtc -I dts -O dtb -o ../$DTB -
 IN

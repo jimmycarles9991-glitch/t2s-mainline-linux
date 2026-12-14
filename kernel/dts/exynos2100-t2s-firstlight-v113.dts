@@ -1550,6 +1550,25 @@ tsp_attn_irq: tsp-attn-irq {
 			gpio-controller;
 			#gpio-cells = <2>;
 		};
+
+		/* DMIC pins, stock values (exynos2100.dts pinctrl@15580000) */
+		dmic_default: dmic-default {
+			samsung,pins = "gpv0-0", "gpv0-3";
+			samsung,pin-function = <2>;
+			samsung,pin-pud = <1>;
+		};
+
+		dmic1_default: dmic1-default {
+			samsung,pins = "gpv0-1", "gpv0-4";
+			samsung,pin-function = <2>;
+			samsung,pin-pud = <1>;
+		};
+
+		dmic_idle: dmic-idle {
+			samsung,pins = "gpv0-0", "gpv0-1", "gpv0-3", "gpv0-4";
+			samsung,pin-function = <0>;
+			samsung,pin-pud = <0>;
+		};
 	};
 
 
@@ -2258,19 +2277,30 @@ tsp_attn_irq: tsp-attn-irq {
  * amp_bot (@40) and amp_top (@41) nodes above.
  */
 sound {
-	compatible = "simple-audio-card";
-	simple-audio-card,name = "Samsung Galaxy S21+";
-	simple-audio-card,format = "dsp_a";
-	simple-audio-card,bitclock-master = <&sound_cpu>;
-	simple-audio-card,frame-master = <&sound_cpu>;
+	compatible = "samsung,t2s-audio";
+	/* order matters for TDM slots: codec0=top/earpiece slot0, codec1=bottom slot1 */
+	samsung,audio-cpu = <&abox_audio>;
+	samsung,speaker-codecs = <&amp_top &amp_bot>;
+	samsung,mic-codec = <&vts_slif>;
+};
 
-	sound_cpu: simple-audio-card,cpu {
-		sound-dai = <&abox_audio 2>;
-	};
-
-	simple-audio-card,codec {
-		sound-dai = <&amp_bot 0>, <&amp_top 0>;
-	};
+vts_slif: vts-slif@15340000 {
+	compatible = "samsung,exynos2100-vts-slif";
+	reg = <0x0 0x15340000 0x0 0x400>,
+	      <0x0 0x15350000 0x0 0x20>,
+	      <0x0 0x15360000 0x0 0x20>,
+	      <0x0 0x15370000 0x0 0x20>,
+	      <0x0 0x15511000 0x0 0x20>,
+	      <0x0 0x15500000 0x0 0x3000>;
+	reg-names = "sfr", "dmic0", "dmic1", "dmic2", "vts", "cmu";
+	pinctrl-names = "default", "idle";
+	pinctrl-0 = <&dmic_default &dmic1_default>;
+	pinctrl-1 = <&dmic_idle>;
+	#sound-dai-cells = <0>;
+	/* DMIC rails are LK-left-on in reality; reuse the always-on 1.8V dummy */
+	mic0-supply = <&amp_va>;
+	mic1-supply = <&amp_va>;
+	status = "okay";
 };
 
 };

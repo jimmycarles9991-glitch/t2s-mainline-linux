@@ -258,3 +258,21 @@ Working chain for clean tone on GNOME/PipeWire (Amberol plays music):
    modules from /usr/local/lib (pushroot installs them like cpufreq) and
    reapplies OneUI levels (digital 790, analog 14) + PW sink 0.5/unmuted
    every boot; TOP earpiece amp still pending machine-driver fix.
+
+### Mic brought up, then parked (2026-12-14 evening)
+
+Custom machine driver (`t2s-audio-machine.c`, pulpoff-style) replaced
+simple-card: **top earpiece amp now binds** (simple-card multi-codec
+limitation bypassed), both amps at OneUI levels (digital 790, analog 14),
+GNOME/PipeWire output works (Amberol verified by ear).
+
+Mic path implemented (SLIF codec adapted from pulpoff, UAIF6 slave +
+NSRC1/WDMA1 direct capture, SMDK clock tree: AUD0 parent 294.912 MHz,
+DMIC_AUD /24, DIV2 /4 from DMIC_AUD, SERIAL_LIF /192). Card registers,
+capture streams open/prepare/trigger without hanging (after WDMA regmap
+ranges fix), SLIF decimators enable (FIFO holds idle -14), **but UAIF6
+reports ERROR_OF_MIC and WDMA starves** — no signal crosses SLIF→UAIF6
+despite clocks/gates/pinmux/decimator enables all verified live.
+Suspects for next session: DMIC_IF/SERIAL_LIF_CORE clock parents
+(CMU_VTS mux tree), PDM pad clock routing (SEL_DIV2_CLK), DMIC rail.
+Capture code is in-tree but mic is silent; playback unaffected.

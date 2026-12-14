@@ -49,22 +49,39 @@ static const struct abox_sbank exynos2100_sbanks[] = {
 	{ ABOX2100_SPUS_SBANK_DSG, 0x00803100 },
 };
 
-static struct snd_soc_dai_driver exynos2100_dai = {
-	.name = "abox-uaif2",
-	.id = 2,
-	.playback = {
-		.stream_name = "Playback",
-		.channels_min = 2,
-		.channels_max = 2,
-		.rates = SNDRV_PCM_RATE_48000,
-		.formats = SNDRV_PCM_FMTBIT_S32_LE,
+static struct snd_soc_dai_driver exynos2100_dais[] = {
+	{
+		.name = "abox-uaif2",
+		.id = 2,
+		.playback = {
+			.stream_name = "Playback",
+			.channels_min = 2,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S32_LE,
+		},
+		.ops = &abox2100_uaif_dai_ops,
 	},
-	.ops = &abox2100_uaif_dai_ops,
+	{
+		/* Capture: UAIF6 (slave, LIF BCLK) <- DMICs via VTS SLIF,
+		 * NSRC1 -> WDMA1. S16/2ch/48k as pulpoff E990. */
+		.name = "abox-uaif6",
+		.id = 6,
+		.capture = {
+			.stream_name = "Capture",
+			.channels_min = 2,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		},
+		.ops = &abox2100_uaif_dai_ops,
+	},
 };
 
 static const struct abox_variant exynos2100_variant = {
 	.path = &exynos2100_path,
-	.dai = &exynos2100_dai,
+	.dai = exynos2100_dais,
+	.num_dais = ARRAY_SIZE(exynos2100_dais),
 	.uaif_clk = "uaif2",
 	.sbanks = exynos2100_sbanks,
 	.num_sbanks = ARRAY_SIZE(exynos2100_sbanks),
@@ -80,6 +97,10 @@ static const struct regmap_range abox_regmap_ranges[] = {
 	regmap_reg_range(0x0200, ABOX2100_SPUS_SBANK_DSG),
 	regmap_reg_range(ABOX2100_UAIF_BASE(0), ABOX2100_UAIF_BASE(6) + 0x1f),
 	regmap_reg_range(ABOX2100_RDMA_BASE(0), ABOX2100_RDMA_BASE(12) + ABOX2100_RDMA_STATUS_ADD),
+	regmap_reg_range(ABOX2100_WDMA_BASE(0), ABOX2100_WDMA_BASE(7) + ABOX2100_RDMA_STATUS_ADD),
+	regmap_reg_range(ABOX2100_ROUTE_CTRL3, ABOX2100_ROUTE_CTRL3 + 8),
+	regmap_reg_range(ABOX2100_SPUM_CTRL_FC0, ABOX2100_SPUM_SBANK_ASRC(7) + 0x80),
+	regmap_reg_range(ABOX2100_SPUM_ASRC_BASE, ABOX2100_SPUM_ASRC_BASE + 0x428),
 };
 static const struct regmap_access_table abox_regmap_table = {
 	.yes_ranges = abox_regmap_ranges,
@@ -90,7 +111,7 @@ static const struct regmap_config abox_regmap_config = {
 	.reg_bits = 32,
 	.val_bits = 32,
 	.reg_stride = 4,
-	.max_register = 0x3000,
+	.max_register = 0x4500,
 	.rd_table = &abox_regmap_table,
 	.wr_table = &abox_regmap_table,
 	.volatile_table = &abox_regmap_table,
@@ -262,10 +283,16 @@ static int abox_probe(struct platform_device *pdev)
 	abox->variant = of_device_get_match_data(dev);
 	abox->path = abox->variant->path;
 	spin_lock_init(&abox->lock);
+	INIT_DELAYED_WORK(&abox->capture_start_work, NULL);
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
 		return PTR_ERR(base);
+
+	/* CMU_AUD for UAIF mux/divider programming (shared, plain ioremap) */
+	abox->cmu = devm_ioremap(dev, 0x18c00000, 0x4000);
+	if (!abox->cmu)
+		return -ENOMEM;
 
 	abox->regmap = devm_regmap_init_mmio(dev, base, &abox_regmap_config);
 	if (IS_ERR(abox->regmap))
@@ -314,7 +341,7 @@ static int abox_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return devm_snd_soc_register_component(dev, &abox2100_pcm_component, abox->variant->dai, 1);
+	return devm_snd_soc_register_component(dev, &abox2100_pcm_component, abox->variant->dai, abox->variant->num_dais);
 }
 
 static const struct of_device_id abox_of_match[] = {

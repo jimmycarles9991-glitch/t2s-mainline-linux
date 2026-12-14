@@ -5,7 +5,6 @@
  */
 
 #include <linux/bitfield.h>
-#include <linux/i2c.h>
 #include <linux/regmap.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -23,7 +22,7 @@ static unsigned int abox_sample_format(unsigned int width, unsigned int channels
 static int abox_uaif_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 {
 	struct abox *abox = snd_soc_dai_get_drvdata(dai);
-	unsigned int uaif = ABOX2100_UAIF_BASE(abox->path->uaif);
+	unsigned int uaif = ABOX2100_UAIF_BASE(dai->id);
 	u32 ctrl0 = 0, ctrl1 = 0;
 
 	switch (fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) {
@@ -105,53 +104,51 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 {
 	struct abox *abox = snd_soc_dai_get_drvdata(dai);
 	const struct abox_path *path = abox->path;
-	unsigned int uaif = ABOX2100_UAIF_BASE(path->uaif);
+	unsigned int uaif_id = dai->id;
+	unsigned int uaif = ABOX2100_UAIF_BASE(uaif_id);
 	unsigned int width = params_physical_width(params);
 	unsigned int channels = params_channels(params);
 	unsigned int slots = abox->tdm_slots ? abox->tdm_slots : channels;
 	unsigned int slot_width = abox->tdm_slot_width ? abox->tdm_slot_width : width;
 	unsigned int format = abox_sample_format(width, channels);
-	unsigned long bclk = (unsigned long)params_rate(params) * slots * slot_width;
 	u32 ctrl1;
 	int ret;
 
-	ret = clk_set_rate(abox->bclk, bclk);
+	if (uaif_id == 6) {
+		dev_info(abox->dev, "uaif6 hw_params enter\n");
+		/* Capture slave: BCLK/FS from the VTS serial LIF (pulpoff).
+		 * MUX_UAIF6=1 (LIF BCLK), DIV_UAIF6=0 (ratio 1). */
+		if (abox->cmu) {
+			writel(1, abox->cmu + 0x1024);
+			writel(readl(abox->cmu + 0x1844) & ~0x1ffU,
+			       abox->cmu + 0x1844);
+		}
+		ctrl1 = FIELD_PREP(ABOX2100_UAIF_CTRL1_FORMAT, format) |
+			FIELD_PREP(ABOX2100_UAIF_CTRL1_SLOT_MAX, slots - 1) |
+			FIELD_PREP(ABOX2100_UAIF_CTRL1_SBIT_MAX, slot_width - 1) |
+			FIELD_PREP(ABOX2100_UAIF_CTRL1_VALID_STR, width - 1) |
+			FIELD_PREP(ABOX2100_UAIF_CTRL1_VALID_END, width - 1);
+		regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL1,
+				   ABOX2100_UAIF_CTRL1_FORMAT | ABOX2100_UAIF_CTRL1_SLOT_MAX |
+				   ABOX2100_UAIF_CTRL1_SBIT_MAX | ABOX2100_UAIF_CTRL1_VALID_STR |
+				   ABOX2100_UAIF_CTRL1_VALID_END, ctrl1);
+		/* CTRL0 reset value (slave, DATA_MODE=1, FIFO sizes 8/8) */
+		regmap_write(abox->regmap, uaif + ABOX2100_UAIF_CTRL0,
+			     ABOX2100_UAIF_CTRL0_RESET);
+		/* hold UAIF6 BCLK Q-channel on */
+		regmap_update_bits(abox->regmap, ABOX2100_QCHANNEL_DISABLE,
+				   BIT(2 + uaif_id), BIT(2 + uaif_id));
+		return 0;
+	}
+
+	/* Playback: AUDIF-sourced BCLK via the clk framework divider. */
+	if (abox->cmu)
+		writel(0, abox->cmu + 0x1014);
+
+	ret = clk_set_rate(abox->bclk,
+			   (unsigned long)params_rate(params) * slots * slot_width);
 	if (ret)
 		return ret;
-
-	/*
-	 * simple-audio-card never calls set_sysclk without mclk-fs props, so
-	 * the CS35L41 amps keep their reset ASP clock config (6.144 MHz
-	 * assumption) and never sync to our BCLK. Set it here like pulpoff's
-	 * machine driver does: component clk_id 0 = SCLK (PLL + SP_RATE_CTRL),
-	 * DAI clk_id 0 = BCLK (FS monitor windows).
-	 */
-	{
-		struct snd_soc_pcm_runtime *rtd = substream->private_data;
-		struct snd_soc_dai *codec_dai;
-		int i, cret;
-
-		for_each_rtd_codec_dais(rtd, i, codec_dai) {
-			/* TDM slot per amp (pulpoff machine does the same):
-			 * bottom/right amp @0x40 listens on slot 1, top/left
-			 * receiver @0x41 on slot 0 (stock slot regs). */
-			unsigned int slot =
-				to_i2c_client(codec_dai->dev)->addr == 0x40 ? 1 : 0;
-
-			snd_soc_dai_set_channel_map(codec_dai, 0, NULL, 1, &slot);
-			cret = snd_soc_dai_set_sysclk(codec_dai, 0, bclk,
-						      SND_SOC_CLOCK_IN);
-			if (cret)
-				dev_warn(abox->dev, "codec %s dai set_sysclk(%lu) failed: %d\n",
-					 codec_dai->name, bclk, cret);
-			cret = snd_soc_component_set_sysclk(codec_dai->component,
-							    0, 0, bclk,
-							    SND_SOC_CLOCK_IN);
-			if (cret)
-				dev_warn(abox->dev, "codec %s comp set_sysclk(%lu) failed: %d\n",
-					 codec_dai->name, bclk, cret);
-		}
-	}
 
 	ctrl1 = FIELD_PREP(ABOX2100_UAIF_CTRL1_FORMAT, format) |
 		FIELD_PREP(ABOX2100_UAIF_CTRL1_SLOT_MAX, slots - 1) |
@@ -188,10 +185,59 @@ static int abox_uaif_hw_params(struct snd_pcm_substream *substream,
 					params_width(params), channels);
 }
 
+static int abox_uaif_trigger(struct snd_pcm_substream *substream, int cmd,
+			     struct snd_soc_dai *dai)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+	unsigned int uaif = ABOX2100_UAIF_BASE(dai->id);
+	u32 en = substream->stream == SNDRV_PCM_STREAM_PLAYBACK ?
+		 ABOX2100_UAIF_CTRL0_SPK_ENABLE : ABOX2100_UAIF_CTRL0_MIC_ENABLE;
+
+	dev_info(abox->dev, "uaif trig enter\n");
+	/* Capture: MIC_ENABLE is set by the delayed-start work in pcm.c
+	 * (after SLIF inputs unmute), not here. */
+	if (dai->id == 6 && cmd != SNDRV_PCM_TRIGGER_STOP &&
+	    cmd != SNDRV_PCM_TRIGGER_SUSPEND &&
+	    cmd != SNDRV_PCM_TRIGGER_PAUSE_PUSH)
+		return 0;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		return regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL0,
+					  en, en);
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		return regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL0,
+					  en, 0);
+	}
+	return -EINVAL;
+}
+
+static int abox_uaif_hw_free(struct snd_pcm_substream *substream,
+			      struct snd_soc_dai *dai)
+{
+	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+
+	if (dai->id == 6)
+		regmap_update_bits(abox->regmap, ABOX2100_QCHANNEL_DISABLE,
+				   BIT(2 + dai->id), 0);
+	return 0;
+}
+
 static int abox_uaif_mute_stream(struct snd_soc_dai *dai, int mute, int direction)
 {
 	struct abox *abox = snd_soc_dai_get_drvdata(dai);
-	unsigned int uaif = ABOX2100_UAIF_BASE(abox->path->uaif);
+	unsigned int uaif = ABOX2100_UAIF_BASE(dai->id);
+	u32 en;
+
+	if (dai->id == 6) {
+		en = ABOX2100_UAIF_CTRL0_MIC_ENABLE;
+		return regmap_update_bits(abox->regmap, uaif + ABOX2100_UAIF_CTRL0,
+					  en, mute ? 0 : en);
+	}
 
 	if (!mute)
 		regmap_write(abox->regmap, uaif + ABOX2100_UAIF_SPK_VOL_FACTOR,
@@ -208,6 +254,8 @@ const struct snd_soc_dai_ops abox2100_uaif_dai_ops = {
 	.set_fmt = abox_uaif_set_fmt,
 	.set_tdm_slot = abox_uaif_set_tdm_slot,
 	.hw_params = abox_uaif_hw_params,
+	.trigger = abox_uaif_trigger,
+	.hw_free = abox_uaif_hw_free,
 	.mute_stream = abox_uaif_mute_stream,
 	.no_capture_mute = 1,
 };
