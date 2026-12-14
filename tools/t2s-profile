@@ -28,7 +28,7 @@ PROFILES = {
         "charge_ua": 500000,
     },
     "balanced": {
-        "gov": "ondemand",
+        "gov": "schedutil",
         "caps": {0: 1560000, 4: 2288000, 7: 2608000},
         "gpu": 585000000,
         "charge_ua": 2025000,
@@ -75,7 +75,7 @@ def apply_profile(name):
         except OSError as e:
             msgs.append(f"policy{pol} cap: {e}")
     try:
-        write("/sys/class/devfreq/18500000.gpu/freq", prof["gpu"])
+        write("/sys/class/devfreq/18500000.gpu/userspace/set_freq", prof["gpu"])
     except OSError:
         try:
             write("/sys/kernel/debug/t2s-cpufreq/gpu_rate", prof["gpu"])
@@ -98,7 +98,7 @@ def live_stats():
             f"max={int(read(base + '/scaling_max_freq', '0')) // 1000:5d}MHz "
             f"gov={read(base + '/scaling_governor', '-')}")
     gpu = read("/sys/class/devfreq/18500000.gpu/cur_freq",
-               read("/sys/kernel/debug/t2s-cpucpufreq/gpu_rate", "?"))
+               read("/sys/kernel/debug/t2s-cpufreq/gpu_rate", "?"))
     try:
         gpu_mhz = f"{int(gpu) // 1000000}MHz"
     except ValueError:
