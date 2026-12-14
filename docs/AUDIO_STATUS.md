@@ -254,5 +254,7 @@ Working chain for clean tone on GNOME/PipeWire (Amberol plays music):
    scales below that ceiling. TOP (earpiece) amp not yet in the card
    (simple-card multi-codec limitation) — bottom speaker only for now.
 7. Boot image `boot-mainline121usb.img` sha256 64b026ef… (direct5).
-   Modules still loaded manually (insmod rproc + abox2 direct_rdma=1);
-   boot persistence (modules-load.d + level service) is the next step.
+   Boot persistence done: `t2s-audio.service` (rootfs.sh.in) insmods both
+   modules from /usr/local/lib (pushroot installs them like cpufreq) and
+   reapplies OneUI levels (digital 790, analog 14) + PW sink 0.5/unmuted
+   every boot; TOP earpiece amp still pending machine-driver fix.

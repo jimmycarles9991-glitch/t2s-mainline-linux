@@ -449,6 +449,10 @@ cp arch/arm64/boot/Image ../artifacts/Image.tmp
 mv -f ../artifacts/Image.tmp ../artifacts/Image
 \$M modules
 cp drivers/cpufreq/t2s_acpm_cpufreq.ko ../artifacts/
+cp sound/soc/samsung/snd-soc-exynos2100-abox2.ko ../artifacts/ 2>/dev/null || true
+cp sound/soc/samsung/snd-soc-exynos2100-abox2.ko ../tools/ 2>/dev/null || true
+cp drivers/remoteproc/exynos2100_abox_rproc.ko ../artifacts/ 2>/dev/null || true
+cp drivers/remoteproc/exynos2100_abox_rproc.ko ../tools/ 2>/dev/null || true
 gcc -E -nostdinc -undef -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes \\
   ../kernel/dts/exynos2100-t2s-firstlight-v113.dts | dtc -I dts -O dtb -o ../$DTB -
 IN
