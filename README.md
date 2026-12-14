@@ -38,7 +38,7 @@ tree and dumps used while developing.
 
 ## Download
 
-Latest release: **[v125](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v125)** — `bootlinux.img` + checksum.
+Latest release: **[v125](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux/releases/tag/v126)** — `bootlinux.img` + checksum.
 Flash the `boot` partition only: `fastboot flash boot bootlinux.img`. Existing rootfs installs keep their userspace config.
 
 ## What works
