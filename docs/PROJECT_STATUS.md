@@ -678,3 +678,20 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
   s21/kernel/patches/0100-t2s-intree.patch (189337 lines) differs
   from repo copy (204585 lines). Phone images build from s21 tree;
   resync needs its own verification pass.
+
+## 13. Schedutil restored: log flood was the flicker trigger (2026-12-14 late)
+
+- After the exynos-acpm per-transfer log silence (section 12) and
+  flashing kernel #503, A/B test: ondemand flicker-free, then live
+  switch to schedutil - user-verified NO flicker under Shorts +
+  Mission Center, with GPU userspace @585MHz throughout and
+  `dmesg | grep -c "buffer xfer"` == 0 under schedutil load.
+  Conclusion: the ~125 lines/s printk flood from the ACPM driver
+  (not schedutil transition rate, not GPU) was stalling the
+  compositor/scanout path into premature flip events.
+- Schedutil is therefore the shipped default again: service forces
+  schedutil at boot (effective on kernel #503 immediately),
+  fragment default back to CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
+  (next kernel build), t2s-profile Balanced -> schedutil.
+  scaling_max_freq ceilings (1560/2288/2608 policy maxes) retained
+  against heat soak. No flash needed for the service-level default.
