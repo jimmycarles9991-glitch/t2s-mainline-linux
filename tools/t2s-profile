@@ -75,9 +75,12 @@ def apply_profile(name):
         except OSError as e:
             msgs.append(f"policy{pol} cap: {e}")
     try:
-        write("/sys/kernel/debug/t2s-cpufreq/gpu_rate", prof["gpu"])
-    except OSError as e:
-        msgs.append(f"gpu: {e} (kernel too old?)")
+        write("/sys/class/devfreq/18500000.gpu/freq", prof["gpu"])
+    except OSError:
+        try:
+            write("/sys/kernel/debug/t2s-cpufreq/gpu_rate", prof["gpu"])
+        except OSError as e:
+            msgs.append(f"gpu: {e}")
     try:
         write("/sys/class/power_supply/max77705-charger/input_current_limit",
               prof["charge_ua"])
@@ -94,7 +97,8 @@ def live_stats():
             f"{NAMES[pol]:11s} cur={int(read(base + '/scaling_cur_freq', '0')) // 1000:5d}MHz "
             f"max={int(read(base + '/scaling_max_freq', '0')) // 1000:5d}MHz "
             f"gov={read(base + '/scaling_governor', '-')}")
-    gpu = read("/sys/kernel/debug/t2s-cpufreq/gpu_rate", "?")
+    gpu = read("/sys/class/devfreq/18500000.gpu/cur_freq",
+               read("/sys/kernel/debug/t2s-cpucpufreq/gpu_rate", "?"))
     try:
         gpu_mhz = f"{int(gpu) // 1000000}MHz"
     except ValueError:

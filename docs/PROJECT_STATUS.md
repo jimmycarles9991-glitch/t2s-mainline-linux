@@ -632,3 +632,24 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
   (load-based balanced<->performance). Charging via
   max77705-charger input_current_limit (saver 0.5A ≈ 4-5W, default
   2.025A ≈ 17-18W PD).
+
+## 11. Proper DVFS (2026-12-14 late): schedutil + GPU devfreq-via-ACPM-clk
+
+- CPU: schedutil is now kernel default governor (CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL).
+  Synchronous ACPM transitions (v4) soak clean under schedutil (the old
+  corruption was the 2ms step-worker pipelining, see section 9).
+  t2s-cpufreq.service keeps only the scaling_max_freq ceilings
+  (1560/2288/2608) against heat soak; no fixed setspeed any more.
+- GPU: new clk-t2s-acpm-gpu provider (ACPM id11 set_rate, cached
+  recalc — get_rate is stale on E2100) + operating-points-v2 table
+  (130..858MHz stock steps) on the panfrost node -> panfrost devfreq
+  registers. simple_ondemand transitions mid-scroll caused flicker
+  (transition latency stalls), so the service pins the **userspace**
+  governor at 585 MHz; profiles switch it explicitly (221/585/858).
+- **t2s-profile TUI** (`tools/t2s-profile`, pushroot installs to
+  /usr/local/bin, run with sudo): Saver (userspace low fixed freqs,
+  GPU 221MHz, charge cap 0.5A) / Balanced (schedutil capped, GPU 585,
+  PD) / Performance (performance governor at stock caps, GPU 858, PD)
+  / Auto (load-based balanced<->performance). Charging via
+  max77705 input_current_limit (0.5A saver ≈4-5W, default 2.025A
+  ≈17-18W PD contract max).

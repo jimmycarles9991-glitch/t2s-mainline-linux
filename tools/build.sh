@@ -391,6 +391,9 @@ cp ../kernel/drivers/abox2100/exynos2100-abox2.h sound/soc/samsung/exynos2100-ab
 cp ../kernel/drivers/abox2100/exynos2100-abox2-reg.h sound/soc/samsung/exynos2100-abox2-reg.h
 cp ../kernel/drivers/sound/exynos2100-vts-slif.c sound/soc/samsung/exynos2100-vts-slif.c
 cp ../kernel/drivers/sound/t2s-audio-machine.c sound/soc/samsung/t2s-audio-machine.c
+cp ../kernel/drivers/clk/clk-t2s-acpm-gpu.c drivers/clk/clk-t2s-acpm-gpu.c
+grep -q CLK_T2S_ACPM_GPU drivers/clk/Kconfig || printf 'config CLK_T2S_ACPM_GPU\n\ttristate "Exynos2100 GPU clock via ACPM DVFS (t2s)"\n\tdepends on COMMON_CLK\n' >> drivers/clk/Kconfig
+grep -q clk-t2s-acpm-gpu drivers/clk/Makefile || echo 'obj-\$(CONFIG_CLK_T2S_ACPM_GPU) += clk-t2s-acpm-gpu.o' >> drivers/clk/Makefile
 grep -q EXYNOS2100_VTS_SLIF sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_EXYNOS2100_VTS_SLIF\n\ttristate "Samsung Exynos2100 VTS serial LIF (DMIC to ABOX)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
 grep -q exynos2100-vts-slif sound/soc/samsung/Makefile || echo 'obj-\$(CONFIG_SND_SOC_SAMSUNG_EXYNOS2100_VTS_SLIF) += exynos2100-vts-slif.o' >> sound/soc/samsung/Makefile
 grep -q SND_SOC_SAMSUNG_T2S_AUDIO sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_T2S_AUDIO\n\ttristate "Samsung Galaxy S21+ sound card (t2s-audio)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
@@ -461,6 +464,8 @@ cp drivers/remoteproc/exynos2100_abox_rproc.ko ../artifacts/ 2>/dev/null || true
 cp drivers/remoteproc/exynos2100_abox_rproc.ko ../tools/ 2>/dev/null || true
 cp sound/soc/samsung/t2s-audio-machine.ko ../artifacts/ 2>/dev/null || true
 cp sound/soc/samsung/t2s-audio-machine.ko ../tools/ 2>/dev/null || true
+cp drivers/clk/clk-t2s-acpm-gpu.ko ../artifacts/ 2>/dev/null || true
+cp drivers/clk/clk-t2s-acpm-gpu.ko ../tools/ 2>/dev/null || true
 cp sound/soc/samsung/exynos2100-vts-slif.ko ../artifacts/ 2>/dev/null || true
 cp sound/soc/samsung/exynos2100-vts-slif.ko ../tools/ 2>/dev/null || true
 gcc -E -nostdinc -undef -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes \\

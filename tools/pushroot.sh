@@ -42,7 +42,7 @@ for i in $(seq 1 300); do
     fi
     if [ -f "$(dirname "$0")/snd-soc-exynos2100-abox2.ko" ]; then
       echo "[push] installing t2s audio modules..."
-      sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/snd-soc-exynos2100-abox2.ko" "$(dirname "$0")/exynos2100_abox_rproc.ko" "$(dirname "$0")/t2s-audio-machine.ko" "$(dirname "$0")/exynos2100-vts-slif.ko" root@10.21.0.2:/usr/local/lib/ 2>/dev/null
+      sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/snd-soc-exynos2100-abox2.ko" "$(dirname "$0")/exynos2100_abox_rproc.ko" "$(dirname "$0")/t2s-audio-machine.ko" "$(dirname "$0")/exynos2100-vts-slif.ko" "$(dirname "$0")/clk-t2s-acpm-gpu.ko" root@10.21.0.2:/usr/local/lib/ 2>/dev/null
       sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/t2s-profile" root@10.21.0.2:/usr/local/bin/t2s-profile 2>/dev/null
       sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'chmod +x /usr/local/bin/t2s-profile' 2>/dev/null
       sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'systemctl restart t2s-audio.service 2>/dev/null; echo audio modules installed' 2>/dev/null

@@ -2629,6 +2629,52 @@ vts_slif: vts-slif@15340000 {
         /* Mali-G78 r0p1, GPU_ID 0x9202. Vendor IRQs: JOB 339, MMU 340, GPU 338.
          * No dma-coherent (vendor system-coherency = 0). No power-domains,
          * no OPP table, so no devfreq. */
+        gpu_opp_table: opp-table-gpu {
+                compatible = "operating-points-v2";
+
+                opp-130000000 {
+                        opp-hz = /bits/ 64 <130000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-221000000 {
+                        opp-hz = /bits/ 64 <221000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-312000000 {
+                        opp-hz = /bits/ 64 <312000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-403000000 {
+                        opp-hz = /bits/ 64 <403000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-494000000 {
+                        opp-hz = /bits/ 64 <494000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-585000000 {
+                        opp-hz = /bits/ 64 <585000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-676000000 {
+                        opp-hz = /bits/ 64 <676000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-767000000 {
+                        opp-hz = /bits/ 64 <767000000>;
+                        opp-microvolt = <850000>;
+                };
+                opp-858000000 {
+                        opp-hz = /bits/ 64 <858000000>;
+                        opp-microvolt = <850000>;
+                };
+        };
+
+        gpu_clk_acpm: gpu-clock-acpm {
+                compatible = "samsung,t2s-acpm-gpu-clock";
+                #clock-cells = <0>;
+        };
+
         gpu: gpu@18500000 {
                 compatible = "arm,mali-valhall-jm";
                 reg = <0x0 0x18500000 0x0 0x5000>;
@@ -2636,7 +2682,8 @@ vts_slif: vts-slif@15340000 {
                              <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
                              <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>;
                 interrupt-names = "job", "mmu", "gpu";
-                clocks = <&g3d_clk_stub>;
+                clocks = <&gpu_clk_acpm>;
+                operating-points-v2 = <&gpu_opp_table>;
                 status = "okay";
         };
 
