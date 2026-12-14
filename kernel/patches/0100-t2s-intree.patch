@@ -931,7 +931,7 @@ index 6194b3b53..9f45271cc 100644
 +	__ioread32_copy(rx, achan->rx.base, T2S_NW);
 +	writel(bit, mb + T2S_INTCR1);       /* ack, like the vendor ISR */
 +
-+	dev_info(dev, "t2s: ch %u buffer xfer: tx %08x %08x %08x %08x -> rx %08x %08x %08x %08x (INTSR1 before 0x%x)\n",
++	dev_dbg(dev, "t2s: ch %u buffer xfer: tx %08x %08x %08x %08x -> rx %08x %08x %08x %08x (INTSR1 before 0x%x)\n",
 +			 xfer->acpm_chan_id, cmd[0], cmd[1], cmd[2], cmd[3],
 +			 rx[0], rx[1], rx[2], rx[3], pre);
 +

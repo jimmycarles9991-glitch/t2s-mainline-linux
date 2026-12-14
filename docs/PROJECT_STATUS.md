@@ -653,3 +653,28 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
   / Auto (load-based balanced<->performance). Charging via
   max77705 input_current_limit (0.5A saver ≈4-5W, default 2.025A
   ≈17-18W PD contract max).
+
+## 12. Schedutil regression: back to ondemand default (2026-12-14 late)
+
+- User-verified: Mission Center/Shorts black flicker returns under
+  schedutil even with GPU pinned (userspace governor, 585 MHz, zero
+  GPU transitions in trans_stat during flicker -> GPU exonerated).
+  Switching CPU governor schedutil->ondemand live at 18:15 removed
+  the flicker immediately.
+- Prime suspect was transition+log flood, not the governor math:
+  schedutil produced ~125 ACPM DVFS transfers/s (~18.7k kernel log
+  lines in 4 min; each transfer dev_info-logged in exynos-acpm.c),
+  vs ~3/s under ondemand. Printk/thread stalls plausibly starve
+  scanout latch completion -> queue pressure -> premature events.
+- Fixes: (a) t2s-cpufreq.service now forces ondemand at boot
+  (effective on current kernels, no flash needed); (b) kernel
+  fragment default back to CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND
+  (schedutil stays compiled in for manual testing);
+  (c) exynos-acpm.c per-transfer dev_info -> dev_dbg (both trees'
+  0100 patch +line patched; timeout dev_err kept) - takes effect
+  on next kernel build. Schedutil may be retestable after (c).
+- t2s-profile Balanced governor back to ondemand.
+- NOTE pre-existing divergence flagged, not fixed here:
+  s21/kernel/patches/0100-t2s-intree.patch (189337 lines) differs
+  from repo copy (204585 lines). Phone images build from s21 tree;
+  resync needs its own verification pass.

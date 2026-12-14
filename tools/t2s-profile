@@ -28,7 +28,7 @@ PROFILES = {
         "charge_ua": 500000,
     },
     "balanced": {
-        "gov": "schedutil",
+        "gov": "ondemand",
         "caps": {0: 1560000, 4: 2288000, 7: 2608000},
         "gpu": 585000000,
         "charge_ua": 2025000,
