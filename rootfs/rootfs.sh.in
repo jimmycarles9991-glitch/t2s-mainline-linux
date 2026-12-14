@@ -170,12 +170,23 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko live_dvfs=1 2>/dev/null || true; echo userspace > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; echo userspace > /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor 2>/dev/null; echo userspace > /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor 2>/dev/null; echo 1066000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_setspeed 2>/dev/null; echo 1560000 > /sys/devices/system/cpu/cpu4/cpufreq/scaling_setspeed 2>/dev/null; echo 2208000 > /sys/devices/system/cpu/cpu7/cpufreq/scaling_setspeed 2>/dev/null; true"
+ExecStart=/bin/sh -c "insmod /usr/local/lib/t2s_acpm_cpufreq.ko live_dvfs=1 2>/dev/null || true; echo userspace > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; echo userspace > /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor 2>/dev/null; echo userspace > /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor 2>/dev/null; echo 1560000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_setspeed 2>/dev/null; echo 2288000 > /sys/devices/system/cpu/cpu4/cpufreq/scaling_setspeed 2>/dev/null; echo 2608000 > /sys/devices/system/cpu/cpu7/cpufreq/scaling_setspeed 2>/dev/null; true"
 
 [Install]
 WantedBy=multi-user.target
 CF
 ln -sf ../t2s-cpufreq.service $R/etc/systemd/system/multi-user.target.wants/t2s-cpufreq.service
+mkdir -p $R/usr/lib/firefox/defaults/pref
+cat > $R/usr/lib/firefox/defaults/pref/local-settings.js <<'FF'
+pref("general.config.filename", "mozilla.cfg");
+pref("general.config.obscure_value", 0);
+pref("general.config.sandbox_enabled", false);
+FF
+cat > $R/usr/lib/firefox/mozilla.cfg <<'FF'
+// t2s perf prefs: no software AV1 decode (VP9 fallback), partial-present compositing
+pref("media.av1.enabled", false);
+pref("gfx.webrender.layer-compositor", true);
+FF
 cat > $R/etc/systemd/system/t2s-audio.service <<'AU'
 [Unit]
 Description=T2S ABOX speaker audio (AP-direct RDMA8, OneUI levels)
