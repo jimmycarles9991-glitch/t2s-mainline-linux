@@ -275,6 +275,22 @@ static int abox_pcm_close(struct snd_soc_component *component,
 	if (abox->use_direct_rdma) {
 		abox->substream = NULL;
 		hrtimer_cancel(&abox->period_timer);
+		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE && abox->rproc) {
+			u32 st;
+			int i;
+
+			regmap_update_bits(abox->regmap,
+					   ABOX2100_WDMA_BASE(1) + ABOX2100_WDMA_CTRL,
+					   ABOX2100_RDMA_CTRL_ENABLE, 0);
+			for (i = 0; i < 4000; i++) {
+				regmap_read(abox->regmap,
+					    ABOX2100_WDMA_BASE(1) +
+					    ABOX2100_WDMA_STATUS, &st);
+				if (!(st & ABOX2100_RDMA_STATUS_PROGRESS))
+					break;
+				udelay(10);
+			}
+		}
 		if (abox->rproc)
 			abox_unmap_buffer(abox->rproc, abox->buf_iova,
 					  ABOX_PCM_BUFFER_SIZE);
@@ -494,6 +510,22 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
 			regmap_update_bits(abox->regmap,
 					   ABOX2100_WDMA_BASE(1) + ABOX2100_WDMA_CTRL,
 					   ABOX2100_RDMA_CTRL_ENABLE, 0);
+			/* Drain: wait for in-flight bursts to finish before
+			 * close unmaps the buffer (unmap under active DMA
+			 * wedges the interconnect). Mirrors playback stop. */
+			{
+				u32 st;
+				int i;
+
+				for (i = 0; i < 4000; i++) {
+					regmap_read(abox->regmap,
+						    ABOX2100_WDMA_BASE(1) +
+						    ABOX2100_WDMA_STATUS, &st);
+					if (!(st & ABOX2100_RDMA_STATUS_PROGRESS))
+						break;
+					udelay(10);
+				}
+			}
 			return 0;
 		default:
 			return -EINVAL;

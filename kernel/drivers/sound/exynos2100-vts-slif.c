@@ -28,6 +28,7 @@
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 #include <linux/regulator/consumer.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
@@ -37,6 +38,7 @@
 #define SLIF_CTRL_MASTER_IF_EN		BIT(0)
 #define SLIF_CTRL_SPU_EN		BIT(8)
 #define SLIF_CONFIG_MASTER		0x104
+#define SLIF_CONFIG_SLAVE		0x108
 #define SLIF_CFG_OP_C			GENMASK(2, 0)	/* channels - 1 */
 #define SLIF_CFG_OP_D_16BIT		BIT(3)		/* clear: 24 bit */
 #define SLIF_CFG_WS_MODE		BIT(4)
@@ -73,11 +75,15 @@
 #define VTS_DMIC_IF_AUD_ALL		GENMASK(8, 6)
 #define VTS_SEL_PAD_AUD			0x10
 #define VTS_SEL_DIV2_CLK		0x14
+#define VTS_DMIC_CONTROL_IF		0x04	/* SYS_SEL[14:12], DMIC_SEL[18], GAIN[26:24] */
 
 /* CMU_VTS at 0x15500000: muxes (offsets from base) + dividers */
 #define CMU_MUX_DMIC_AUD		0x1004
+#define CMU_MUX_DMIC_IF		0x1008	/* candidate (E2100 mux page; LK leaves 0) */
 #define CMU_MUX_SERIAL_LIF		0x100c
 #define CMU_DIV_DMIC_AUD		0x1804
+#define CMU_DIV_DMIC_IF		0x1814	/* dmic_if divider (E2200 map; LK leaves 1) */
+#define CMU_DIV_DMIC_IF_DIV2	0x1818	/* dmic_sync divider (LK leaves 0) */
 #define CMU_DIV_DMIC_AUD_DIV2		0x1808
 #define CMU_DIV_DMIC_AUD_PAD		0x180c
 #define CMU_DIV_SERIAL_LIF		0x181c
@@ -101,6 +107,11 @@ struct vts_slif {
 	unsigned int fmt;
 	unsigned int mic;		/* index into slif_mic_map */
 	struct hrtimer unmute;
+	/* TEMP mic debug telemetry (remove when mic works) */
+	struct delayed_work tele;
+	int tele_count;
+	void __iomem *dmic0_dbg;
+	void __iomem *abox_dbg;
 };
 
 /*
@@ -248,6 +259,14 @@ static int slif_hw_params(struct snd_pcm_substream *substream,
 		       1, slif->cmu + CMU_MUX_SERIAL_LIF);
 		readl_poll_timeout(slif->cmu + CMU_MUX_SERIAL_LIF, v,
 				   !(v & CMU_DIV_BUSY), 1, 1000);
+		/* DMIC_IF mux candidate at 0x1008 (between DMIC_AUD and
+		 * SERIAL_LIF muxes; LK leaves sel=0). Vendor enables a
+		 * DMIC_IF mux (UMUX_CLK_VTS_DMIC_IF) + clk_dmic_sync on
+		 * E2100; sel=1 = AUD0-fed parent as with the sibling muxes. */
+		writel((readl(slif->cmu + CMU_MUX_DMIC_IF) & ~3U) |
+		       1, slif->cmu + CMU_MUX_DMIC_IF);
+		readl_poll_timeout(slif->cmu + CMU_MUX_DMIC_IF, v,
+				   !(v & CMU_DIV_BUSY), 1, 1000);
 		dev_info(slif->dev, "hw_params muxes -> AUD0 (busy-clear)\n");
 	}
 	ret = slif_cmu_div(slif, CMU_DIV_DMIC_AUD, 294912000UL / DMIC_AUD_RATE);
@@ -260,6 +279,12 @@ static int slif_hw_params(struct snd_pcm_substream *substream,
 	 * field is 3 bits: ratio DMIC_AUD/DMIC_PAD = 4. */
 	ret = ret ?: slif_cmu_div(slif, CMU_DIV_DMIC_AUD_DIV2,
 				  DMIC_AUD_RATE / DMIC_PAD_RATE);
+	/* DMIC_IF chain (vts_res.c AUD0 combination): mux_dmic_if =
+	 * 294.912 MHz, dmic_if = 6.144 MHz (/48), dmic_sync = 3.072 MHz
+	 * (dmic_if /2). Without this the IF runs at LK-leftover ratios
+	 * and floods/hangs once the mics are powered. */
+	ret = ret ?: slif_cmu_div(slif, CMU_DIV_DMIC_IF, 48);
+	ret = ret ?: slif_cmu_div(slif, CMU_DIV_DMIC_IF_DIV2, 2);
 	ret = ret ?: slif_cmu_div(slif, CMU_DIV_SERIAL_LIF, 294912000UL / bclk);
 	if (ret)
 		return ret;
@@ -276,6 +301,20 @@ static int slif_hw_params(struct snd_pcm_substream *substream,
 	dev_info(slif->dev, "hw_params divs done ret=%d, CONFIG_MASTER=%08x\n", ret, cfg);
 	writel(cfg, slif->sfr + SLIF_CONFIG_MASTER);
 	dev_info(slif->dev, "hw_params CONFIG_MASTER written\n");
+	/* Vendor set_params/set_fmt also program CONFIG_SLAVE (OP_C/OP_D/
+	 * WS_POLAR mirror MASTER). LK leaves SLAVE at its own defaults
+	 * (possibly 8ch); mismatch starves UAIF6. */
+	cfg = readl(slif->sfr + SLIF_CONFIG_SLAVE);
+	cfg &= ~(SLIF_CFG_OP_C | SLIF_CFG_OP_D_16BIT | SLIF_CFG_WS_POLAR);
+	cfg |= FIELD_PREP(SLIF_CFG_OP_C, ch - 1) | SLIF_CFG_OP_D_16BIT;
+	switch (slif->fmt & SND_SOC_DAIFMT_INV_MASK) {
+	case SND_SOC_DAIFMT_NB_IF:
+	case SND_SOC_DAIFMT_IB_IF:
+		cfg |= SLIF_CFG_WS_POLAR;
+		break;
+	}
+	writel(cfg, slif->sfr + SLIF_CONFIG_SLAVE);
+	dev_info(slif->dev, "hw_params CONFIG_SLAVE=%08x\n", cfg);
 
 	dev_dbg(slif->dev, "%u ch x 16 bit, BCLK %lu Hz, CONFIG_MASTER 0x%08x\n",
 		ch, bclk, cfg);
@@ -294,6 +333,24 @@ static enum hrtimer_restart slif_unmute(struct hrtimer *timer)
  * The vendor's order: config done, pads, DMIC_IF, decimators, LIF; the
  * inputs follow once the decimators have settled.
  */
+/* TEMP: log decimator/LIF/UAIF6 state after trigger to measure rates. */
+static void slif_tele_work(struct work_struct *work)
+{
+	struct vts_slif *slif = container_of(work, struct vts_slif, tele.work);
+
+	dev_info(slif->dev, "TELE%d ctrl=%08x done=%08x inpen=%08x uaif6=%08x/%08x/%08x wdma1=%08x/%08x\n",
+		 slif->tele_count,
+		 readl(slif->sfr + SLIF_CTRL), readl(slif->sfr + SLIF_CONFIG_DONE),
+		 readl(slif->sfr + SLIF_INPUT_EN),
+		 slif->abox_dbg ? readl(slif->abox_dbg + 0xc60) : 0xdead,
+		 slif->abox_dbg ? readl(slif->abox_dbg + 0xc64) : 0xdead,
+		 slif->abox_dbg ? readl(slif->abox_dbg + 0xc6c) : 0xdead,
+		 slif->abox_dbg ? readl(slif->abox_dbg + 0x3100) : 0xdead,
+		 slif->abox_dbg ? readl(slif->abox_dbg + 0x3130) : 0xdead);
+	if (++slif->tele_count < 12)
+		schedule_delayed_work(&slif->tele, msecs_to_jiffies(100));
+}
+
 static void slif_enable(struct vts_slif *slif)
 {
 	int i;
@@ -307,6 +364,19 @@ static void slif_enable(struct vts_slif *slif)
 	dev_info(slif->dev, "enable: sel_pad\n");
 	writel(0x38, slif->vts + VTS_SEL_DIV2_CLK);
 	dev_info(slif->dev, "enable: pads done\n");
+	{
+		u32 ctrl = readl(slif->vts + VTS_DMIC_CONTROL_IF);
+
+		/* Vendor vts_set_dmicctrl() RMW at record start: SYS_SEL=4
+		 * (AUD0 combination: dmic_if 6.144M / dmic_sync 3.072M),
+		 * DPDM select (bit18=0), gain unchanged. LK leaves
+		 * SYS_SEL=0; decimators then produce no valid samples
+		 * and UAIF6 latches ERROR_OF_MIC. */
+		ctrl &= ~(7U << 12);
+		ctrl |= (4U << 12);
+		writel(ctrl, slif->vts + VTS_DMIC_CONTROL_IF);
+		dev_info(slif->dev, "enable: dmic_if ctrl=%08x\n", ctrl);
+	}
 	slif_update(slif->vts + VTS_DMIC_IF_ENABLE, VTS_DMIC_IF_AUD_ALL,
 		    VTS_DMIC_IF_AUD_ALL);
 	dev_info(slif->dev, "enable: dmic_if on\n");
@@ -320,12 +390,15 @@ static void slif_enable(struct vts_slif *slif)
 	dev_info(slif->dev, "enable: ctrl on\n");
 	hrtimer_start(&slif->unmute, ms_to_ktime(SLIF_START_MUTE_MS),
 		      HRTIMER_MODE_REL);
+	slif->tele_count = 0;
+	schedule_delayed_work(&slif->tele, msecs_to_jiffies(50));
 }
 
 static void slif_disable(struct vts_slif *slif)
 {
 	int i;
 
+	cancel_delayed_work(&slif->tele);
 	hrtimer_cancel(&slif->unmute);
 	writel(0, slif->sfr + SLIF_CTRL);
 	writel(0, slif->sfr + SLIF_INPUT_EN);
@@ -413,6 +486,11 @@ static int slif_probe(struct platform_device *pdev)
 	slif->cmu = devm_platform_ioremap_resource_byname(pdev, "cmu");
 	if (IS_ERR(slif->cmu))
 		return PTR_ERR(slif->cmu);
+
+	/* TEMP telemetry mappings (raw addresses, debug only) */
+	INIT_DELAYED_WORK(&slif->tele, slif_tele_work);
+	slif->dmic0_dbg = devm_ioremap(dev, 0x15350000, 0x400);
+	slif->abox_dbg = devm_ioremap(dev, 0x18c50000, 0x8000);
 
 	slif->pinctrl = devm_pinctrl_get(dev);
 	if (IS_ERR(slif->pinctrl))

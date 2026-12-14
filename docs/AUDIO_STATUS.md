@@ -326,3 +326,34 @@ sensorhub LDO25 precedent; check with the ACPM peek driver),
 Suggested first probe next time: scope/logic-analyzer on gpv0-0
 (DMIC clock) during capture, and read the full CMU_VTS mux/div tree
 against vendor clk set_rate calls in vts_s_lif_soc.c startup.
+
+### Mic session 2026-12-14 evening-2 (parked again, progress made)
+
+- **MICBIAS rail confirmed**: stock `micbias_1p8_pmic` = S2MPS23 **LDO30**
+  (ctrl 0x62, enable bits 7:6). OFF at mainline boot (LK leaves it off);
+  enabling via ACPM alone changed nothing (still starves).
+- **DMIC_IF CONTROL SYS_SEL**: vendor `vts_set_dmicctrl()` RMWs SYS_SEL=4
+  (bits[14:12], AUD0 combination) at record start; LK leaves 0 and our
+  driver never wrote the register (CONTROL at dmic_if0+0x04). Driver now
+  sets SYS_SEL=4 in slif_enable (logged `dmic_if ctrl=00004000`).
+- **CONFIG_SLAVE** (SLIF SFR+0x108) now programmed mirroring MASTER
+  (OP_C/OP_D/WS_POLAR) as vendor set_params does; LK slave defaults can
+  mismatch channels/format.
+- **Capture stop/close drain-wait added** (playback-style PROGRESS poll
+  before WDMA disable/unmap). Driver-enabled WDMA no longer wedges the
+  SoC on close; streams now fail cleanly with XRUN instead of hanging.
+- **UAIF6 STATUS is at CTRL0+0xc** (BIT1 ERROR_OF_MIC) — telemetry was
+  reading IRQ_CTRL/FILTER_CNT at +8. Correct STATUS shows ERROR_OF_MIC
+  latched ~150 ms after MIC_ENABLE; WDMA1 PROGRESS=1 with CNT=0.
+  LIF->UAIF6 delivery still broken despite SYS_SEL/SLAVE/LDO30 fixes.
+- Next suspects: SERIAL_LIF_CORE divider (candidate CMU_VTS div 0x1810,
+  untested), DMIC_IF mux identity (0x1008 assumed; candidates 0x1000/
+  0x1010 — live flips during streaming hang the SoC, do not flip live),
+  decimator SAMPLE_PCNT/FIFO telemetry (in-driver, during stream only).
+- **CMU_VTS safety map (E2100, hard-won)**: safe reads: PLL_CON
+  0x600/0x610/0x620, mux 0x1000/04/08/0c/1010, div
+  0x1804/08/0c/14/18/1c, gates 0x2000/04/68/0x2104 (all CG_VAL=1 on).
+  Toxic reads (hard hang): 0x1014, 0x1820. ABOX/VTS SFR reads hang when
+  the block is gated at idle — only read during active streams.
+- Phone modules after session: slif a120e064 (SYS_SEL+SLAVE+tele-safe),
+  abox2 a7690f6b (drain fix). Mic still silent; speaker unaffected.
