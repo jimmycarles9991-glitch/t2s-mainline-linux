@@ -591,3 +591,26 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
 
 - Downstream SM-G996B kernel source (drivers, `exynos-reboot.c`, ACPM/PMIC code) is the reference for the power-off work.
 - Keep `RTC_SYSTOHC` off until RTC write behaviour is fully characterised.
+
+## 9. Perf pass (2026-12-14 late): synchronous DVFS + GPU raise + Firefox prefs
+
+- **CPU DVFS corruption fixed**: v2/v3 step-worker pipelined FREQ_REQs
+  every 2ms into ACPM ch5 while firmware was still ramping voltage/PLL.
+  v4 is synchronous (vendor exynos-acme shape): one set_rate under mutex,
+  >=5ms settle before return/next request, transition_latency=5ms,
+  cmd[3]=0 (patch 0008; mainline used ktime), boost OPPs above stock caps
+  (2210/2808/2912) excluded. Ondemand soak (100s of transitions, load
+  ~6) stable, temps 54-64C. Default governor ondemand applies at driver
+  registration; t2s-cpufreq.service now only caps ceilings
+  (little 1560, mid 2288, big 2608 MHz) — caps keep sustained Shorts
+  scrolling smooth (little cluster otherwise pins at 2210 and soaks).
+- **GPU one-shot raise**: ACPM id11 set_rate 585 MHz at cpufreq module
+  init (firmware owns ECT ASV voltage; get_rate readback stays stale
+  130 MHz on E2100 as with CPU). Was at 130 MHz idle step from LK.
+  Full GPU DVFS (devfreq + OPP table) is future work.
+- **Firefox** (rootfs-shipped autoconfig mozilla.cfg):
+  media.av1.enabled=false (VP9 fallback; no HW decode on mainline
+  E2100 — software AV1 was the Shorts bottleneck),
+  gfx.webrender.layer-compositor=true.
+- User-verified: Shorts scroll "almost smooth" after caps (was
+  progressively laggier from little-cluster heat soak at uncapped max).
