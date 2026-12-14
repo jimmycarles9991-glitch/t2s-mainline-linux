@@ -2242,6 +2242,7 @@ tsp_attn_irq: tsp-attn-irq {
 		clocks = <&abox_clk_cnt>, <&abox_clk_uaif2_bclk>;
 		clock-names = "cnt", "uaif2";
 		samsung,rproc = <&abox>;
+		samsung,pmu-syscon = <&pmu_system_controller>;
 		#sound-dai-cells = <1>;
 		pinctrl-0 = <&aud_i2s2_bus>;
 		pinctrl-names = "default";

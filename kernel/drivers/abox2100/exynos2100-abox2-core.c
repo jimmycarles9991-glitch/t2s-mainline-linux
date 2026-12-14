@@ -8,15 +8,21 @@
  * clock gating, the banks of the SRAM of the units, the routing and the
  * digital audio interfaces.
  *
- * Adapted from nyl's Exynos2400 driver. Speaker path on E2100 (stock):
- * RDMA3 -> SIFS0 -> UAIF2 -> CS35L41 amps. SBANK values are the raw stock
- * Android idle values.
+ * Adapted from nyl's Exynos2400 driver. Default path is now the
+ * firmware-less direct route proven on E990 (pulpoff/linux-r8s):
+ * RDMA8 -> SIFS1 -> UAIF2 -> CS35L41 amps (chains 8-11 have no ASRC;
+ * RDMA3/SIFS0 is firmware-owned and stalls AP-direct). SBANK values are
+ * the raw stock Android idle values.
  */
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
+#include <linux/firmware.h>
+#include <linux/io.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <soc/samsung/exynos-s2mpu.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -28,8 +34,8 @@
 /* The amplifiers of the speakers are on UAIF2, the only path that is supported */
 static const struct abox_path exynos2100_path = {
 	.uaif = 2,
-	.rdma = 3,
-	.sifs = 0,
+	.rdma = 8,
+	.sifs = 1,
 };
 
 /* Raw stock SBANK values (Android idle SFR dump) */
@@ -51,7 +57,7 @@ static struct snd_soc_dai_driver exynos2100_dai = {
 		.channels_min = 2,
 		.channels_max = 2,
 		.rates = SNDRV_PCM_RATE_48000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		.formats = SNDRV_PCM_FMTBIT_S32_LE,
 	},
 	.ops = &abox2100_uaif_dai_ops,
 };
@@ -62,12 +68,13 @@ static const struct abox_variant exynos2100_variant = {
 	.uaif_clk = "uaif2",
 	.sbanks = exynos2100_sbanks,
 	.num_sbanks = ARRAY_SIZE(exynos2100_sbanks),
-	.sbank_rdma_val = 0x00800600,	/* stock SBANK_RDMA3 */
+	.sbank_rdma_val = 0x02001000,	/* stock SBANK_RDMA8 (512B @ 0x1000) */
 	.dyn_clock_off = { 0x6, 0x10000000, 0 },
 	.qchannel_disable = 0x10,	/* stock idle value at +0x48 */
 };
 
 static const struct regmap_range abox_regmap_ranges[] = {
+	regmap_reg_range(ABOX2100_SYSPOWER_CTRL, ABOX2100_SYSPOWER_STATUS),
 	regmap_reg_range(ABOX2100_DYN_CLOCK_OFF0, ABOX2100_QCHANNEL_DISABLE),
 	regmap_reg_range(ABOX2100_ROUTE_CTRL0, ABOX2100_ROUTE_CTRL0),
 	regmap_reg_range(0x0200, ABOX2100_SPUS_SBANK_DSG),
@@ -88,6 +95,7 @@ static const struct regmap_config abox_regmap_config = {
 	.wr_table = &abox_regmap_table,
 	.volatile_table = &abox_regmap_table,
 	.cache_type = REGCACHE_NONE,
+	.fast_io = true,	/* direct-mode period timer runs in hrtimer ctx */
 };
 
 int abox2100_send_config(struct abox *abox, u32 msgtype, u32 param1, u32 param2)
@@ -96,6 +104,9 @@ int abox2100_send_config(struct abox *abox, u32 msgtype, u32 param1, u32 param2)
 		.ipcid = ABOX_IPC_ABOX_CONFIG,
 	};
 
+	if (!abox->rproc || abox->use_direct_rdma)
+		return 0;
+
 	msg.system.msgtype = msgtype;
 	msg.system.param1 = param1;
 	msg.system.param2 = param2;
@@ -103,11 +114,18 @@ int abox2100_send_config(struct abox *abox, u32 msgtype, u32 param1, u32 param2)
 	return abox_ipc_send(abox->rproc, &msg, sizeof(msg));
 }
 
-static void abox_init_hw(struct abox *abox)
+void abox2100_init_hw(struct abox *abox)
 {
 	const struct abox_variant *variant = abox->variant;
 	const struct abox_path *path = abox->path;
 	int i;
+
+	if (abox->hw_init)
+		return;
+
+	/* Block power + pad retention release (vendor abox_enable order;
+	 * bypass-proven on E2100). SYSPOWER is the ABOX "DRAM on" bit. */
+	regmap_update_bits(abox->regmap, ABOX2100_SYSPOWER_CTRL, 1, 1);
 
 	regmap_write(abox->regmap, ABOX2100_DYN_CLOCK_OFF0, variant->dyn_clock_off[0]);
 	regmap_write(abox->regmap, ABOX2100_DYN_CLOCK_OFF1, variant->dyn_clock_off[1]);
@@ -120,15 +138,71 @@ static void abox_init_hw(struct abox *abox)
 		regmap_write(abox->regmap, variant->sbanks[i].reg,
 			     variant->sbanks[i].val);
 
-	/* RDMA -> SIFS -> UAIF (stock FC lane value for RDMA3 -> SIFS0) */
+	/* RDMA -> SIFS -> UAIF. Clear the ASRC bit too: direct chains must
+	 * not enter an ASRC (RDMA8 stock lane has ASRC=0). */
 	regmap_update_bits(abox->regmap, ABOX2100_SPUS_CTRL_FC(path->rdma),
-			   ABOX2100_FC_CHAIN_MASK(path->rdma),
-			   ABOX2100_FC_OUT_SIFS0 << ABOX2100_FC_SHIFT(path->rdma));
+			   ABOX2100_FC_CHAIN_MASK(path->rdma) |
+			   BIT(ABOX2100_FC_SHIFT(path->rdma)),
+			   ABOX2100_FC_OUT_SIFS(path->sifs) << ABOX2100_FC_SHIFT(path->rdma));
+	if (path->sifs > 0)
+		regmap_update_bits(abox->regmap,
+				   ABOX2100_SPUS_CTRL_SIFS_SEL(path->sifs),
+				   0xf << ABOX2100_SIFS_SEL_SHIFT(path->sifs),
+				   path->rdma << ABOX2100_SIFS_SEL_SHIFT(path->sifs));
 	regmap_update_bits(abox->regmap, ABOX2100_ROUTE_CTRL0,
 			   ABOX2100_ROUTE_UAIF_SPK_MASK(path->uaif),
 			   ABOX2100_ROUTE_UAIF_SPK_SIFS(path->sifs) << (8 * path->uaif));
 
-	regmap_write(abox->regmap, ABOX2100_SPUS_CTRL_SIFS_CNT0, 0);
+	regmap_write(abox->regmap, ABOX2100_SPUS_CTRL_SIFS_CNT(path->sifs), 0);
+	abox->hw_init = true;
+}
+
+/*
+ * Unlock AUD stage-2 access via the signed-firmware transaction
+ * (VERIFY copies calliope_sram.bin to SRAM+0 and HVC-verifies it,
+ * then REQUEST_FW_STAGE2_AP programs the EL2 stage-2 PT). Without
+ * this, AUD DMA (RDMA reads) is silently denied at S2MPU on a
+ * mainline (LK) boot: stream runs, data reads as zeros, amps clock
+ * but stay silent. Verified on hardware 2026-12-14 (verify -> 0x0,
+ * REQUEST -> 0x0, tone became audible). Once per boot.
+ */
+static bool abox_stage2_done;
+
+void abox2100_unlock_stage2(struct abox *abox)
+{
+	const struct firmware *fw;
+	void __iomem *sram;
+	u64 ret;
+
+	if (abox_stage2_done)
+		return;
+	abox_stage2_done = true;
+
+	ret = request_firmware_direct(&fw, "calliope_sram.bin", abox->dev);
+	if (ret) {
+		dev_warn(abox->dev, "stage2 unlock: fw load failed %d\n", (int)ret);
+		return;
+	}
+	sram = ioremap(0x18e00000, SZ_256K);
+	if (!sram) {
+		release_firmware(fw);
+		return;
+	}
+	memcpy_toio(sram, fw->data, fw->size);
+	iounmap(sram);
+
+	ret = exynos_verify_subsystem_fw("AUD", 0, 0x18e00000, fw->size,
+					 0x20000);
+	release_firmware(fw);
+	if (ret) {
+		dev_warn(abox->dev, "stage2 unlock: verify failed %#llx\n", ret);
+		return;
+	}
+	ret = exynos_request_fw_stage2_ap("AUD");
+	if (ret)
+		dev_warn(abox->dev, "stage2 unlock: request failed %#llx\n", ret);
+	else
+		dev_info(abox->dev, "AUD stage-2 unlocked\n");
 }
 
 int abox2100_start_dsp(struct abox *abox)
@@ -138,12 +212,14 @@ int abox2100_start_dsp(struct abox *abox)
 	if (abox->booted)
 		return 0;
 
+	abox2100_unlock_stage2(abox);
+
 	ret = rproc_boot(abox->rproc);
 	if (ret)
 		return ret;
 
 	abox->booted = true;
-	abox_init_hw(abox);
+	abox2100_init_hw(abox);
 
 	/* Meaning of the message as in the downstream driver, the effect is not known */
 	return abox_ipc_send(abox->rproc, &(struct abox_ipc_msg) {
@@ -156,6 +232,8 @@ static void abox_put_rproc(void *data)
 {
 	struct abox *abox = data;
 
+	if (!abox->rproc)
+		return;
 	abox2100_pcm_unregister_ipc(abox);
 	if (abox->booted)
 		rproc_shutdown(abox->rproc);
@@ -175,7 +253,9 @@ static int abox_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	abox->dev = dev;
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(36));
+	/* RDMA buffer registers are 32-bit and the direct path uses the PA
+	 * as the DMA address, so allocations must stay below 4 GiB. */
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		return ret;
 
@@ -199,20 +279,35 @@ static int abox_probe(struct platform_device *pdev)
 	if (IS_ERR(abox->bclk))
 		return dev_err_probe(dev, PTR_ERR(abox->bclk), "failed to get the UAIF clock\n");
 
+	/* Release ABOX pad retention (PMU +0x18a0 bit11, vendor order).
+	 * Best-effort: LK leaves it released in the normal boot flow. */
+	{
+		struct regmap *pmu = syscon_regmap_lookup_by_phandle(
+			dev->of_node, "samsung,pmu-syscon");
+
+		if (!IS_ERR(pmu))
+			regmap_update_bits(pmu, 0x18a0, 0x800, 0x800);
+	}
+
 	rproc_np = of_parse_phandle(dev->of_node, "samsung,rproc", 0);
-	if (!rproc_np)
-		return dev_err_probe(dev, -EINVAL, "no samsung,rproc\n");
-	abox->rproc = rproc_get_by_phandle(rproc_np->phandle);
-	of_node_put(rproc_np);
-	if (!abox->rproc)
-		return dev_err_probe(dev, -EPROBE_DEFER, "the DSP is not ready\n");
+	if (rproc_np) {
+		abox->rproc = rproc_get_by_phandle(rproc_np->phandle);
+		of_node_put(rproc_np);
+	}
+	if (!abox->rproc) {
+		/* No remoteproc (module not loaded): direct mode only. */
+		dev_info(dev, "no DSP remoteproc: direct RDMA mode only\n");
+		abox->use_direct_rdma = true;
+	}
 
 	platform_set_drvdata(pdev, abox);
 
-	ret = abox2100_pcm_register_ipc(abox);
-	if (ret) {
-		rproc_put(abox->rproc);
-		return ret;
+	if (abox->rproc) {
+		ret = abox2100_pcm_register_ipc(abox);
+		if (ret) {
+			rproc_put(abox->rproc);
+			return ret;
+		}
 	}
 
 	ret = devm_add_action_or_reset(dev, abox_put_rproc, abox);

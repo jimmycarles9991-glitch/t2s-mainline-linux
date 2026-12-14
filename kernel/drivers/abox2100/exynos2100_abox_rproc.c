@@ -24,6 +24,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -358,7 +359,7 @@ int abox_map_buffer(struct rproc *rproc, u32 iova, phys_addr_t pa, size_t size)
 
 	if (!abox->domain)
 		return -ENODEV;
-	if (!IS_ALIGNED(pa, SZ_1M) || !IS_ALIGNED(iova, SZ_1M) || !size)
+	if (!IS_ALIGNED(pa, PAGE_SIZE) || !IS_ALIGNED(iova, PAGE_SIZE) || !size)
 		return -EINVAL;
 
 	return iommu_map(abox->domain, iova, pa, size, IOMMU_READ | IOMMU_WRITE,
@@ -1303,6 +1304,46 @@ static int exynos2100_abox_probe(struct platform_device *pdev)
 		 (size_t)abox->dram_size, abox->dram,
 		 (size_t)min_t(resource_size_t, abox->dram_size,
 			       ABOX_DRAM_MAP_SIZE));
+
+	/*
+	 * exynos-iommu attach only calls __sysmmu_enable() when the
+	 * SysMMU device is runtime-active; at probe time it is suspended
+	 * (autosuspend), so VM stays disabled and RDMA/DSP DMA passes
+	 * IOVAs through as physical addresses (garbage data). Resume it
+	 * first and hold the reference for the module lifetime.
+	 */
+	{
+		struct device_node *iommu_np =
+			of_parse_phandle(np, "iommus", 0);
+		struct platform_device *sysmmu_pdev = iommu_np ?
+			of_find_device_by_node(iommu_np) : NULL;
+
+		if (sysmmu_pdev) {
+			pm_runtime_get_sync(&sysmmu_pdev->dev);
+			dev_info(dev, "sysmmu %s runtime-resumed\n",
+				 dev_name(&sysmmu_pdev->dev));
+			put_device(&sysmmu_pdev->dev);
+		}
+		of_node_put(iommu_np);
+	}
+
+	/*
+	 * Ungate SysMMU_AUD Q-channel clocks (CMU_AUD +0x3068/0x306c,
+	 * ENABLE|CLOCK_REQ). With VM enabled but QCH gated, DMA
+	 * translations silently return zeros (verified: tone only
+	 * audible after ungating). Bypass module did this by accident.
+	 */
+	{
+		void __iomem *cmu = ioremap(0x18c00000, 0x4000);
+
+		if (cmu) {
+			writel(readl(cmu + 0x3068) | 3U, cmu + 0x3068);
+			writel(readl(cmu + 0x306c) | 3U, cmu + 0x306c);
+			dev_info(dev, "sysmmu qch S1=%08x S2=%08x\n",
+				 readl(cmu + 0x3068), readl(cmu + 0x306c));
+			iounmap(cmu);
+		}
+	}
 
 	abox->domain = iommu_get_domain_for_dev(dev);
 	if (!abox->domain)

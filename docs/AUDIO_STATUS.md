@@ -136,3 +136,123 @@ The two CS35L41 amps at I2C addresses `4-0040` and `4-0041` previously timed out
       on E2100 (only RDMA3 is live without the DSP).
 
 Current audio outcome: **not working yet** (pop/buzz only; no clean tone on either path).
+
+## Addendum 2026-12-14: web research sweep + direct RDMA8 build
+
+Full research (4 parallel sweeps, raw sources saved in `/tmp/opencode/research-abox/`):
+
+- **nyl Exynos2400** (github.com/nyl/exynos2400-mainline, `exynos2400-next`): speaker
+  verified (author-claimed Dec 11-13) via DSP IPC, RDMA5->SIFS0->UAIF3, 48k S16.
+  **Dec 14 added `direct_rdma` mode** (commit 81bc721) — after our Dec 10-13 port,
+  so our tree was missing it. Pitfalls catalogued: SIFS_FORMAT enum differs per SoC,
+  TDM slot saga, period-size cap, UAIF parent must be a running clock.
+- **pulpoff E990/E9820** (github.com/pulpoff/linux-r8s, exynos990-abox.c, 2658 lines):
+  AP-direct playback **proven by ear** — RDMA8->SIFS1->UAIF2 (chains 8-11 have no
+  ASRC; chains 0-7 stall). SIFS_CNT(x)=0, STATUS RBUF_OFFSET/CNT pointer, hrtimer
+  period ticks, BIT_CTRL0 DST width. Calls still boot firmware. Bentlybro z3s
+  (E990, DSP boot) stays silent at the same SIFS0 serializer wall; y2sios (E990
+  AP-direct via RDMA3) read 0 frames — consistent with the ASRC explanation.
+- **E2100 downstream working reference**: SalaniLeo/postmarketos-s21plus (t2s
+  speaker, user-confirmed 2026-11-18) + PhialsBasement/s21-modem (p3s VoLTE
+  speaker+earpiece+mic) — both stock vendor ABOX on Proton 5.4 + 4 patches
+  (vts-mailbox-no-mask-read, unbound-prince-t2s incl. 65520B period cap,
+  t2s-audio-dt-enable, abox-ctl-deadlock-fix) + failsafe-reset boot ritual.
+  No mainline 6.x/7.x E2100 port has audible onboard audio (t2s-mainline,
+  omnipha p3s audit: EL2 rejects SET_S2MPU AUD with 0x702, PLL_AUD1 BL31-opaque).
+- **AP-direct lineage**: gtactive3 (E9810, proven), Scion starlte (E9810),
+  beyond0lte (E9820). Our Dec-10 bypass used RDMA3->SIFS0 (the stalling route).
+
+Bugs found in our abox2100 port while porting the research:
+
+1. `ABOX_CONFIG_SIFS_FORMAT(n)` was `21+n` (E2400 value). E2100 vendor header
+   (universal2100 abox_ipc.h): `SET_SIFS0_FORMAT = 0x11`. Fixed (DSP mode).
+2. No TDM slot support: BCLK was `params_to_bclk` (1.536 MHz for 2ch S16)
+   instead of rate*slots*slot_width. Added `set_tdm_slot`.
+3. Period max 256 KiB > BUF_OFFSET hardware max (bits [15:4], 65520 B).
+   Capped at 32 KiB; buffer 1 MiB -> 256 KiB.
+4. `SIFS_CH_SEL0` written as whole reg (SIFS0 byte) — now per-SIFS byte.
+5. DMA mask 36-bit -> 32-bit (RDMA regs are 32-bit; direct uses PA as IOVA).
+
+**direct1 build** (`artifacts/boot-direct1-rdma8.img`, sha256
+`24f1d4fdf7c4b57b760647f13e3d25c8b0027f0c83bed1a236c4a5313aae1eda`):
+path RDMA8->SIFS1->UAIF2, S32_LE 48k 2ch, direct mode default
+(`direct_rdma=1` module param on snd-soc-exynos2100-abox2), DSP mode kept
+behind param. Modules: `artifacts/snd-soc-exynos2100-abox2-direct1.ko`,
+`artifacts/exynos2100_abox_rproc.ko` (load rproc first — symbol dep).
+
+On-phone test (user flashes; agent does not flash):
+```
+fastboot flash boot artifacts/boot-direct1-rdma8.img   # host side
+scp artifacts/exynos2100_abox_rproc.ko artifacts/snd-soc-exynos2100-abox2-direct1.ko root@192.168.1.66:/root/
+ssh root@192.168.1.66
+insmod /root/exynos2100_abox_rproc.ko
+insmod /root/snd-soc-exynos2100-abox2-direct1.ko direct_rdma=1
+cat /proc/asound/cards; amixer -c 0 contents | head -n 100
+# LOW volume first (no speaker-protection DSP on direct path):
+amixer -D hw:0 cset name='Digital PCM Volume' 80   # adjust to actual control name/range
+speaker-test -D hw:0,0 -c 2 -r 48000 -F S32_LE -t sine -f 1000 -l 2
+dmesg > /tmp/direct1.log
+```
+Success = 1 kHz tone audible + RDMA PROGRESS in dmesg. If silent but stream
+runs: check UAIF2 CTRL1/SIFS1 regs vs stock play dump, amp slot config
+(cs35l41 default RX1=slot0 makes both amps play L — mono but audible).
+
+### direct1 on-device results (2026-12-14, user-flashed #468)
+
+- Card registers, PipeWire streams, `hw_ptr` advances; RDMA8 STATUS/RBUF
+  advance, ring buffer contains correct samples (verified via /dev/mem).
+  **But silent.** Verified live mid-stream: FC4=4 (RDMA8->SIFS1), SIFS_SEL=8,
+  ROUTE=SIFS1, UAIF2 CTRL0=stock 0x01880015, pinmux aud-i2s2-bus applied,
+  CMU gates UAIF2 on (0x2028/0x20a0 MANUAL=0/AUTO=0/CG=1), AUDEN sync=1.
+- Amp @40: mainline driver never sets ASP clock (simple-card doesn't call
+  set_sysclk without mclk-fs) — SP_RATE_CTRL stayed 0x28 (6.144 MHz) and PLL
+  REFCLK=0 while we ran 1.536 MHz. Manual poke (RATE=0x1B, PLL cold-start)
+  set PUP_DONE, raw status then matched stock — still silent even at stock
+  levels (digital 790, analog gain 19; note analog gain defaults to code 0).
+- Amp @41 (TOP): never powered (GLOBAL_EN=0, only BOT codec controls
+  registered; simple-card multi-codec DAPM issue — BOT alone should sound).
+- Phone rebooted once during /dev/mem CMU gate scan (cause unconfirmed,
+  pstore empty; avoid bulk CMU reads, single-offset reads were fine before).
+- SIFS_CNT=12287 poke: no effect. 4-slot/3.072 MHz live poke: no effect.
+
+### direct2 (2026-12-14): pulpoff-exact electrical config
+
+`artifacts/boot-direct2-s32.img` (sha256 cfd1bcd4…):
+- S32_LE end-to-end (stock slot width; BCLK 3.072 MHz for 2ch — pulpoff-proven
+  on E990) instead of S16 @1.536 MHz.
+- `kernel/patches/0006-cs35l41-s32rx.patch`: CS35L41_RX_FORMATS += S32_LE.
+- UAIF hw_params now calls codec set_sysclk (component SCLK PLL/SP_RATE +
+  DAI FS-monitor) for every codec DAI — the pulpoff machine-driver step
+  simple-card was missing.
+Test: flash boot-direct2-s32.img, insmod both .ko (direct2 abox2 +
+rproc), `amixer numid1=790 numid2=19`, play S32 tone:
+`aplay -D hw:0,0 tone32.wav` (880 Hz, -12 dBFS, 30 s).
+## direct3
+- direct3 (`boot-direct3.img` sha 9d4833af…): in-driver stage2 unlock,
+  dummy-start+flush in prepare, channel-map slots (bot=1/top=0),
+  cs35l41 RX_WL clamp 24 (patch 0007). direct1/2 finding: VERIFY+REQUEST
+  unlock made tone audible (loud buzz gating, then solid buzz with
+  dummy kicks) — remaining buzz = format/slot, addressed in direct3.
+
+### direct4/direct5 outcome (2026-12-14, hardware-verified)
+
+Working chain for clean tone on GNOME/PipeWire (Amberol plays music):
+1. **Stage-2 unlock** in-driver (VERIFY signed `calliope_sram.bin` +
+   `REQUEST_FW_STAGE2_AP(AUD)` -> 0x0). Without it AUD DMA reads as zeros.
+2. **SysMMU VM enable**: exynos-iommu attach skips `__sysmmu_enable` when
+   the SysMMU device is runtime-suspended (autosuspend at probe) — rproc
+   probe now `pm_runtime_get_sync`s the SysMMU (18d50000.iommu) first.
+3. **SysMMU QCH ungate**: CMU_AUD +0x3068/0x306c |= 3 in rproc probe.
+   With VM enabled but QCH gated, translations silently return zeros.
+4. Dummy-start (LATENCY ASRC8 bit + RDMA DUMMY_START) + SIFS/MIXP FLUSH
+   pulse in prepare (stream gating fix).
+5. CS35L41: `SP_RX_WL` clamped to 24 (patch 0007), S32 RX allowed
+   (patch 0006), codec sysclk set from UAIF hw_params (simple-card never
+   calls it), channel-map slots bot=1/top=0.
+6. Levels (OneUI-matching, user-verified "much like OneUI"): BOT digital
+   raw 790 (817 = 0 dB ceiling), analog gain 14; PipeWire soft volume
+   scales below that ceiling. TOP (earpiece) amp not yet in the card
+   (simple-card multi-codec limitation) — bottom speaker only for now.
+7. Boot image `boot-mainline121usb.img` sha256 64b026ef… (direct5).
+   Modules still loaded manually (insmod rproc + abox2 direct_rdma=1);
+   boot persistence (modules-load.d + level service) is the next step.

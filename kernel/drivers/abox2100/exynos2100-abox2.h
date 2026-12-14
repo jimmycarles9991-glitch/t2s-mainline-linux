@@ -8,6 +8,7 @@
 #define __SND_SOC_EXYNOS2100_ABOX2_H
 
 #include <linux/clk.h>
+#include <linux/hrtimer.h>
 #include <linux/regmap.h>
 #include <linux/remoteproc/exynos2100_abox.h>
 #include <linux/spinlock.h>
@@ -77,6 +78,17 @@ struct abox {
 	struct snd_pcm_substream *substream;
 	u32 hw_ptr;
 	bool booted;
+
+	/* direct (firmware-less) RDMA mode */
+	bool use_direct_rdma;
+	bool hw_init;
+	unsigned int tdm_slots;
+	unsigned int tdm_slot_width;
+	struct hrtimer period_timer;
+	ktime_t period_ns;
+	unsigned int period_bytes;
+	u32 dma_format;
+	u32 sw_pos;
 };
 
 extern const struct snd_soc_component_driver abox2100_pcm_component;
@@ -86,5 +98,7 @@ int abox2100_pcm_register_ipc(struct abox *abox);
 void abox2100_pcm_unregister_ipc(struct abox *abox);
 int abox2100_send_config(struct abox *abox, u32 msgtype, u32 param1, u32 param2);
 int abox2100_start_dsp(struct abox *abox);
+void abox2100_init_hw(struct abox *abox);
+void abox2100_unlock_stage2(struct abox *abox);
 
 #endif /* __SND_SOC_EXYNOS2100_ABOX2_H */

@@ -37,9 +37,14 @@ enum abox_system_msg {
 /* System message that the firmware is told to be in recovery with */
 #define ABOX_SYSTEM_RECOVERY_ACTIVE	0xdf
 
-/* Types of the configuration messages, the SIFS n is for the n-th playback input of the mixer. */
+/*
+ * Types of the configuration messages, the SIFS n is for the n-th playback
+ * input of the mixer. E2100 (universal2100 abox_ipc.h): SIFS0-6 rates 1-7,
+ * SIFM0-7 rates 8-15, SET_SIFS0_FORMAT = 0x11. (E2400 uses 21+n because it
+ * has 12 SIFM rates first; nyl's macro must not be copied verbatim.)
+ */
 #define ABOX_CONFIG_SIFS_RATE(n)	(1 + (n))
-#define ABOX_CONFIG_SIFS_FORMAT(n)	(21 + (n))
+#define ABOX_CONFIG_SIFS_FORMAT(n)	(0x11 + (n))
 
 /* Types of the PCM playback/capture messages. */
 enum abox_pcm_msg {
