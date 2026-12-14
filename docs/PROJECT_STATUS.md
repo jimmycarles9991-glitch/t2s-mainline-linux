@@ -614,3 +614,21 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
   gfx.webrender.layer-compositor=true.
 - User-verified: Shorts scroll "almost smooth" after caps (was
   progressively laggier from little-cluster heat soak at uncapped max).
+
+## 10. Flicker fix + profile TUI (2026-12-14 late)
+
+- **Mission Center black strobe fixed (again, properly)**: the earlier
+  queue fix was single-deep (pend_next) — a 3rd rapid flip fired the
+  queued flip's event before display, same buffer-age corruption class.
+  Scanout now has a list queue (cap 16, events fire only at actual
+  display, in order). Patch: `kernel/patches/0200-scanout-pendlist.patch`
+  (applies after 0100). User-verified: flicker gone in Mission Center.
+- **GPU debugfs knob**: `/sys/kernel/debug/t2s-cpufreq/gpu_rate`
+  (read=get_rate id11 [stale on E2100], write=Hz synchronous ACPM set).
+- **`t2s-profile` TUI** (`tools/t2s-profile`, pushroot installs to
+  /usr/local/bin): Saver (userspace low fixed, GPU 221MHz, 0.5A charge
+  cap) / Balanced (ondemand capped, GPU 585, PD) / Performance
+  (performance governor at stock caps, GPU 858, PD max) / Auto
+  (load-based balanced<->performance). Charging via
+  max77705-charger input_current_limit (saver 0.5A ≈ 4-5W, default
+  2.025A ≈ 17-18W PD).

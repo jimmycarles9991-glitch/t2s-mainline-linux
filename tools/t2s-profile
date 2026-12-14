@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""t2s-profile: CPU/GPU/charging profiles for Galaxy S21+ (mainline).
+
+Profiles:
+  saver       userspace low fixed freqs, GPU 221 MHz, charge cap 0.5 A
+  balanced    ondemand governor, capped ceilings, GPU 585 MHz, PD charge
+  performance performance governor at stock-max caps, GPU 858 MHz, PD max
+  auto        ondemand; load-based switching balanced <-> performance
+
+Run as root (sysfs/debugfs writes). Keys: up/down select, Enter apply,
+a = auto toggle, q quit.
+"""
+import curses
+import os
+import statistics
+import sys
+import time
+
+POLICIES = [0, 4, 7]  # little A55, mid A78, big X1
+NAMES = {0: "LITTLE A55", 4: "MID A78", 7: "BIG X1"}
+
+PROFILES = {
+    "saver": {
+        "gov": "userspace",
+        "fixed": {0: 533000, 4: 936000, 7: 1040000},
+        "caps": {0: 533000, 4: 936000, 7: 1040000},
+        "gpu": 221000000,
+        "charge_ua": 500000,
+    },
+    "balanced": {
+        "gov": "ondemand",
+        "caps": {0: 1560000, 4: 2288000, 7: 2608000},
+        "gpu": 585000000,
+        "charge_ua": 2025000,
+    },
+    "performance": {
+        "gov": "performance",
+        "caps": {0: 2210000, 4: 2808000, 7: 2912000},
+        "gpu": 858000000,
+        "charge_ua": 2025000,
+    },
+}
+ORDER = ["saver", "balanced", "performance"]
+
+
+def read(p, default=""):
+    try:
+        with open(p) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(p, v):
+    with open(p, "w") as f:
+        f.write(str(v))
+
+
+def apply_profile(name):
+    prof = PROFILES[name]
+    msgs = []
+    for pol in POLICIES:
+        base = f"/sys/devices/system/cpu/cpufreq/policy{pol}"
+        try:
+            write(f"{base}/scaling_governor", prof["gov"])
+        except OSError as e:
+            msgs.append(f"policy{pol} gov: {e}")
+        if prof["gov"] == "userspace" and "fixed" in prof:
+            try:
+                write(f"{base}/scaling_setspeed", prof["fixed"][pol])
+            except OSError as e:
+                msgs.append(f"policy{pol} setspeed: {e}")
+        try:
+            write(f"{base}/scaling_max_freq", prof["caps"][pol])
+        except OSError as e:
+            msgs.append(f"policy{pol} cap: {e}")
+    try:
+        write("/sys/kernel/debug/t2s-cpufreq/gpu_rate", prof["gpu"])
+    except OSError as e:
+        msgs.append(f"gpu: {e} (kernel too old?)")
+    try:
+        write("/sys/class/power_supply/max77705-charger/input_current_limit",
+              prof["charge_ua"])
+    except OSError as e:
+        msgs.append(f"charge: {e}")
+    return msgs
+
+
+def live_stats():
+    rows = []
+    for pol in POLICIES:
+        base = f"/sys/devices/system/cpu/cpufreq/policy{pol}"
+        rows.append(
+            f"{NAMES[pol]:11s} cur={int(read(base + '/scaling_cur_freq', '0')) // 1000:5d}MHz "
+            f"max={int(read(base + '/scaling_max_freq', '0')) // 1000:5d}MHz "
+            f"gov={read(base + '/scaling_governor', '-')}")
+    gpu = read("/sys/kernel/debug/t2s-cpufreq/gpu_rate", "?")
+    try:
+        gpu_mhz = f"{int(gpu) // 1000000}MHz"
+    except ValueError:
+        gpu_mhz = gpu
+    temps = []
+    for z in (3, 1, 2, 4):  # little, big, mid, g3d (zone ids vary; show raw)
+        t = read(f"/sys/class/thermal/thermal_zone{z}/temp", "")
+        ty = read(f"/sys/class/thermal/thermal_zone{z}/type", f"z{z}")
+        if t:
+            temps.append(f"{ty}={int(t) / 1000:.0f}C")
+    cap = read("/sys/class/power_supply/max170xx_battery/capacity", "?")
+    st = read("/sys/class/power_supply/max170xx_battery/status", "?")
+    ilim = read("/sys/class/power_supply/max77705-charger/input_current_limit", "?")
+    try:
+        ilim_w = f"{int(ilim) / 1e6:.2f}A"
+    except ValueError:
+        ilim_w = ilim
+    load = read("/proc/loadavg", "")
+    rows.append(f"GPU {gpu_mhz} (target set via ACPM id11)")
+    rows.append("TEMPS " + " ".join(temps))
+    rows.append(f"BATT {cap}% {st}  charge-limit {ilim_w}")
+    rows.append(f"LOAD {load}")
+    return rows
+
+
+def main(stdscr):
+    curses.curs_set(0)
+    stdscr.nodelay(True)
+    sel = 1  # balanced
+    auto = False
+    auto_state = "balanced"
+    last_auto = 0.0
+    status = "select profile, Enter to apply (root required)"
+    if os.geteuid() != 0:
+        status = "WARNING: not root - writes will fail (run with sudo)"
+
+    while True:
+        stdscr.erase()
+        stdscr.addstr(0, 0, "t2s-profile  CPU/GPU/charging profiles")
+        stdscr.addstr(1, 0, "Battery Saver | Balanced | Performance | Auto (load-based)")
+        y = 3
+        for i, name in enumerate(ORDER):
+            mark = ">>" if i == sel and not auto else "  "
+            extra = ""
+            if name == "balanced":
+                extra = "  <- OneUI-like default"
+            stdscr.addstr(y + i, 2, f"{mark} {name:12s}{extra}")
+        mark = ">>" if auto else "  "
+        stdscr.addstr(y + len(ORDER), 2,
+                      f"{mark} auto         -> {auto_state if auto else '(off)'}")
+        y += len(ORDER) + 2
+        for row in live_stats():
+            stdscr.addstr(y, 0, row)
+            y += 1
+        stdscr.addstr(y + 1, 0, status[: curses.COLS - 1])
+        stdscr.addstr(y + 2, 0, "up/down move  Enter apply  a auto  q quit")
+        stdscr.refresh()
+
+        now = time.time()
+        if auto and now - last_auto >= 2.0:
+            last_auto = now
+            try:
+                load1 = float(read("/proc/loadavg", "0").split()[0])
+            except Exception:
+                load1 = 0.0
+            want = "performance" if load1 >= 5.0 else "balanced"
+            if want != auto_state:
+                auto_state = want
+                errs = apply_profile(want)
+                status = f"AUTO -> {want} (load {load1:.1f})" + ("; " + "; ".join(errs) if errs else "")
+
+        try:
+            key = stdscr.getch()
+        except curses.error:
+            key = -1
+        if key in (curses.KEY_DOWN, ord("j")):
+            if not auto:
+                sel = min(sel + 1, len(ORDER) - 1)
+        elif key in (curses.KEY_UP, ord("k")):
+            if not auto:
+                sel = max(sel - 1, 0)
+        elif key in (10, 13, curses.KEY_ENTER):
+            if auto:
+                status = "auto is on - press a to stop auto first"
+            else:
+                name = ORDER[sel]
+                errs = apply_profile(name)
+                status = f"applied {name}" + ("; " + "; ".join(errs) if errs else " OK")
+        elif key in (ord("a"), ord("A")):
+            auto = not auto
+            if auto:
+                auto_state = "balanced"
+                errs = apply_profile("balanced")
+                status = "AUTO on (balanced base)" + ("; " + "; ".join(errs) if errs else "")
+                last_auto = 0.0
+            else:
+                status = "auto off"
+        elif key in (ord("q"), ord("Q")):
+            return
+        time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    curses.wrapper(main)

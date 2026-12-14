@@ -1,0 +1,147 @@
+diff --git a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
+--- a/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
++++ b/drivers/gpu/drm/exynos2100/exynos2100_scanout.c
+@@ -82,6 +82,15 @@
+ #define MIPI_DSI_DSC_PRA		0x07	/* vendor dsim.h enum */
+ #define MIPI_DSI_DSC_PPS		0x0a
+ 
++struct x2100_pend_flip {
++	struct list_head node;
++	struct drm_framebuffer *fb;
++	struct drm_pending_vblank_event *ev;
++	u32 addr, size;
++};
++
++#define X2100_PEND_MAX 16
++
+ struct x2100 {
+ 	struct drm_device drm;
+ 	struct drm_simple_display_pipe pipe;
+@@ -112,11 +121,9 @@
+ 	u32 pend_addr, pend_size;
+ 	unsigned int pend_frames, nlog;
+ 	struct drm_pending_vblank_event *pend_ev;
+-	/* queued flip, applied when pend completes (event_lock held) */
+-	bool pend_next;
+-	struct drm_framebuffer *pend_next_fb;
+-	struct drm_pending_vblank_event *pend_next_ev;
+-	u32 pend_next_addr, pend_next_size;
++	/* queued flips, applied in order at pend completion (event_lock) */
++	struct list_head pend_list;
++	unsigned int pend_count;
+ 	ktime_t t_issue;
+ };
+ 
+@@ -138,17 +145,20 @@
+ 	}
+ 	x->pend_vbl = false;
+ 	x->pend_ev = NULL;
+-	if (x->pend_next) {
+-		x->pend_next = false;
+-		x->pend_addr = x->pend_next_addr;
+-		x->pend_size = x->pend_next_size;
++	if (!list_empty(&x->pend_list)) {
++		struct x2100_pend_flip *nf =
++			list_first_entry(&x->pend_list, struct x2100_pend_flip, node);
++
++		list_del(&nf->node);
++		x->pend_count--;
++		x->pend_addr = nf->addr;
++		x->pend_size = nf->size;
+ 		writel(x->pend_addr, x->dma + DMA_BASEADDR_Y8);
+ 		writel(x->pend_size, x->dma + DMA_SRC_SIZE);
+ 		writel(BIT(SCANOUT_WIN), x->decon + SHD_REG_UP_REQ);
+-		drm_framebuffer_put(x->pend_next_fb);
+-		x->pend_next_fb = NULL;
+-		x->pend_ev = x->pend_next_ev;
+-		x->pend_next_ev = NULL;
++		drm_framebuffer_put(nf->fb);
++		x->pend_ev = nf->ev;
++		kfree(nf);
+ 		x->pend_frames = 0;
+ 		x->t_issue = ktime_get();
+ 		x->pend_vbl = (drm_crtc_vblank_get(crtc) == 0);
+@@ -548,19 +558,39 @@
+ 		 * superseding: firing the pending event early told
+ 		 * mutter a buffer was displayed that never was, breaking
+ 		 * buffer-age damage tracking (black strobing when a
+-		 * frequently-repainting window forces recomposites). */
+-		if (x->pend_next) {
+-			drm_crtc_send_vblank_event(crtc, x->pend_next_ev);
+-			drm_framebuffer_put(x->pend_next_fb);
+-			x->pend_next_ev = NULL;
+-			x->pend_next_fb = NULL;
++		 * frequently-repainting window forces recomposites).
++		 * List queue (was single-deep: the 3rd rapid flip fired
++		 * the queued flip's event before display — same bug). */
++		struct x2100_pend_flip *nf = kmalloc(sizeof(*nf), GFP_ATOMIC);
++
++		if (!nf) {
++			if (ev)
++				drm_crtc_send_vblank_event(crtc, ev);
++			spin_unlock_irqrestore(&x->drm.event_lock, flags);
++			return;
+ 		}
+-		x->pend_next = true;
+ 		drm_framebuffer_get(p->plane.state->fb);
+-		x->pend_next_fb = p->plane.state->fb;
+-		x->pend_next_ev = ev;
+-		x->pend_next_addr = lower_32_bits(drm_fb_dma_get_gem_addr(p->plane.state->fb, p->plane.state, 0));
+-		x->pend_next_size = (H << 16) | (p->plane.state->fb->pitches[0] / 4);
++		nf->fb = p->plane.state->fb;
++		nf->ev = ev;
++		nf->addr = lower_32_bits(drm_fb_dma_get_gem_addr(p->plane.state->fb, p->plane.state, 0));
++		nf->size = (H << 16) | (p->plane.state->fb->pitches[0] / 4);
++		list_add_tail(&nf->node, &x->pend_list);
++		x->pend_count++;
++		/* Overflow last resort (producer far outruns vsync):
++		 * fire the oldest queued event undisplayed rather than
++		 * growing without bound. */
++		while (x->pend_count > X2100_PEND_MAX) {
++			struct x2100_pend_flip *old =
++				list_first_entry(&x->pend_list,
++						 struct x2100_pend_flip, node);
++
++			list_del(&old->node);
++			x->pend_count--;
++			if (old->ev)
++				drm_crtc_send_vblank_event(crtc, old->ev);
++			drm_framebuffer_put(old->fb);
++			kfree(old);
++		}
+ 		spin_unlock_irqrestore(&x->drm.event_lock, flags);
+ 		return;
+ 	}
+@@ -591,13 +621,17 @@
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&x->drm.event_lock, flags);
+-	if (x->pend_next) {
+-		if (x->pend_next_ev)
+-			drm_crtc_send_vblank_event(&x->pipe.crtc, x->pend_next_ev);
+-		drm_framebuffer_put(x->pend_next_fb);
+-		x->pend_next_ev = NULL;
+-		x->pend_next_fb = NULL;
+-		x->pend_next = false;
++	{
++		struct x2100_pend_flip *nf, *tmp;
++
++		list_for_each_entry_safe(nf, tmp, &x->pend_list, node) {
++			list_del(&nf->node);
++			if (nf->ev)
++				drm_crtc_send_vblank_event(&x->pipe.crtc, nf->ev);
++			drm_framebuffer_put(nf->fb);
++			kfree(nf);
++		}
++		x->pend_count = 0;
+ 	}
+ 	if (x->pend)
+ 		x2100_finish(x, "disable");
+@@ -1031,6 +1065,7 @@
+ 	x->cur_refresh = 60;
+ 	x->want_refresh = 60;
+ 	INIT_WORK(&x->refresh_work, x2100_refresh_work);
++	INIT_LIST_HEAD(&x->pend_list);
+ 	INIT_DELAYED_WORK(&x->dp_modeset_work, x2100_dp_modeset_work);
+ 	hrtimer_setup(&x->dp_vbl_timer, x2100_dp_vbl_timer,
+ 		    CLOCK_MONOTONIC, HRTIMER_MODE_REL);

@@ -20,6 +20,10 @@
  * returns cached boot OPPs). live_dvfs=1: synchronous real DVFS.
  */
 #include <linux/cpufreq.h>
+#include <linux/debugfs.h>
+#include <linux/uaccess.h>
+#include <linux/debugfs.h>
+#include <linux/uaccess.h>
 #include <linux/cpumask.h>
 #include <linux/delay.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
@@ -178,6 +182,52 @@ static struct cpufreq_driver t2s_cpufreq_driver = {
 	.exit		= t2s_cpufreq_exit,
 };
 
+/* GPU rate knob for the profile TUI: read=get_rate(11) (may be stale
+ * on E2100), write=Hz -> synchronous ACPM set_rate under the same
+ * mutex/settle discipline as CPU transitions. */
+static ssize_t gpu_rate_read(struct file *f, char __user *buf,
+			     size_t count, loff_t *ppos)
+{
+	unsigned long hz;
+	char out[32];
+	int len;
+
+	hz = t2s_cpufreq_acpm->ops->dvfs.get_rate(t2s_cpufreq_acpm,
+						 T2S_DVFS_CHAN, T2S_GPU_ID);
+	len = snprintf(out, sizeof(out), "%lu\n", hz);
+	return simple_read_from_buffer(buf, count, ppos, out, len);
+}
+
+static ssize_t gpu_rate_write(struct file *f, const char __user *ubuf,
+			      size_t count, loff_t *ppos)
+{
+	char tmp[32];
+	unsigned long hz;
+	int ret;
+
+	if (count >= sizeof(tmp))
+		return -EINVAL;
+	if (copy_from_user(tmp, ubuf, count))
+		return -EFAULT;
+	tmp[count] = 0;
+	ret = kstrtoul(tmp, 10, &hz);
+	if (ret)
+		return ret;
+	mutex_lock(&t2s_cpufreq_lock);
+	ret = t2s_cpufreq_acpm->ops->dvfs.set_rate(t2s_cpufreq_acpm,
+						  T2S_DVFS_CHAN, T2S_GPU_ID, hz);
+	mutex_unlock(&t2s_cpufreq_lock);
+	pr_info("t2s-cpufreq: GPU set %lu Hz ret=%d\n", hz, ret);
+	return ret ? ret : count;
+}
+
+static const struct file_operations gpu_rate_fops = {
+	.read = gpu_rate_read,
+	.write = gpu_rate_write,
+	.llseek = default_llseek,
+};
+
+
 static int __init t2s_cpufreq_module_init(void)
 {
 	struct device_node *np;
@@ -200,6 +250,16 @@ static int __init t2s_cpufreq_module_init(void)
 		ret = PTR_ERR(t2s_cpufreq_acpm);
 		goto err;
 	}
+
+	{
+		struct dentry *dir = debugfs_create_dir("t2s-cpufreq", NULL);
+
+		if (!IS_ERR(dir))
+			debugfs_create_file("gpu_rate", 0644, dir, NULL,
+					    &gpu_rate_fops);
+	}
+
+
 
 	ret = cpufreq_register_driver(&t2s_cpufreq_driver);
 	if (ret) {
