@@ -276,3 +276,53 @@ despite clocks/gates/pinmux/decimator enables all verified live.
 Suspects for next session: DMIC_IF/SERIAL_LIF_CORE clock parents
 (CMU_VTS mux tree), PDM pad clock routing (SEL_DIV2_CLK), DMIC rail.
 Capture code is in-tree but mic is silent; playback unaffected.
+
+### Final state (2026-12-14 late) — speaker DONE, v126 released
+
+This supersedes the two stale notes above ("TOP not yet in the card",
+"boot persistence is the next step"):
+
+- **Both speakers work**: custom machine driver (`t2s-audio-machine.c`,
+  pulpoff r8s-audio pattern) replaced simple-audio-card — it now binds
+  both CS35L41 amps (simple-card silently dropped the second codec),
+  sets per-amp sysclk + TDM channel-map in machine hw_params (vendor
+  order), and wires the Mic link placeholder. Bottom + earpiece amps
+  both at OneUI levels: digital raw **790** (-3.4 dB ceiling; 817 = 0 dB)
+  and analog gain **14** on both, user-verified "much like OneUI".
+- **GNOME/PipeWire**: "Built-in Audio Stereo" sink appears, Amberol
+  playback verified by ear. PipeWire soft volume scales below the ALSA
+  ceiling; sink defaults to 0.5/unmuted at boot via the service.
+- **Boot persistence**: `t2s-audio.service` (rootfs.sh.in, pushroot
+  installs the .ko files to /usr/local/lib like cpufreq) insmods
+  rproc -> abox2 -> vts-slif -> machine and reapplies levels every boot.
+  Verified: manual level change + service restart -> 790/14 restored;
+  full reboot -> card + PW sink present with no manual steps.
+- **Release v126** (2026-12-14): `bootlinux.img` sha256
+  93d0f7b1f6b95965af062e4a415e99db99e84ea21714aeb8381ec989241ade2a.
+
+### Mic deep-dive findings (for the next session)
+
+Verified live during capture attempts (all single reads, PW stopped):
+clocks correct under both parent schemes (LK RCO state and forced AUD0
+294.912 MHz with /24, /4-from-DMIC_AUD, /192 dividers), all CMU_VTS +
+CMU_AUD gates for SLIF/DMIC_AUD/UAIF6/WDMA on (`0x200000` CG_VAL),
+decimators enabled (EN=0xa0030000, CONTROL=0x8c63004c, gains stock),
+SLIF CTRL=0x101/DONE=0x11/INPUT_EN=7 readbacks correct, DMIC_AUD FIFO
+holds idle -14 (decimator alive but no PDM signal), SAMPLE_PCNT frozen
+at 0xffffffff, UAIF6 ERROR_OF_MIC latched, WDMA1 starves (CTRL
+self-clears on fault, STATUS frozen) -> ALSA XRUN in ~1 s.
+Exonerated: rates (both parents tested), gates, pinmux (dmic groups
+applied), VOL_SET (unity), DIFF_MSIF_STR (0 and 2 both tried),
+FILTER_CNT (no effect), dummy-start/flush (playback-side gating, not
+capture), SysMMU/S2MPU (capture tap via WDMA4 proved DMA works).
+Next suspects, in order: (1) DMIC_IF / SERIAL_LIF_CORE clock parents
+(CMU_VTS mux tree — vendor clk framework enables aud0/mux_dmic_aud/
+mux_serial_lif/dmic_aud/div2/serial_lif explicitly in SLIF startup;
+our direct divider writes may miss a mux select that leaves a domain
+dead), (2) DMIC rail/MICBIAS power (stock routing names MICBIAS1-3;
+if those are ACPM PMIC LDOs they are off at mainline boot — the
+sensorhub LDO25 precedent; check with the ACPM peek driver),
+(3) PDM pad clock routing (SEL_DIV2_CLK=0x38, PAD_CLK gates verified on).
+Suggested first probe next time: scope/logic-analyzer on gpv0-0
+(DMIC clock) during capture, and read the full CMU_VTS mux/div tree
+against vendor clk set_rate calls in vts_s_lif_soc.c startup.
