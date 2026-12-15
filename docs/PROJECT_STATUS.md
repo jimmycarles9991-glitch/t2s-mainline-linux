@@ -805,3 +805,13 @@ exynos-s2mpu (stock pn547_wake_irq_handler logic). RESET_NTF
 config_status=0x1 appears normal for this FW. Verification:
 DEV_UP/DOWN cycles clean (0 request timeouts), START_POLL ->
 GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
+  - Repo audit 2026-12-15: clean-clone application of all patches
+    (0001-0008, 0100, 0200, 0300-0303) + kernel/drivers copies
+    reproduces the s21 build tree content exactly (0100 line-count
+    divergence vs s21's copy is context/formatting only). Two
+    build.sh bugs fixed: unescaped $(CONFIG_T2S_QBT2000) in the
+    inner heredoc mangled the fingerprint Makefile line on clean
+    builds (obj- += ...), and missing Kconfig help text.
+    Note: 0100's drivers/cpufreq/t2s_acpm_cpufreq.c is stale -
+    build.sh cp overwrites it from kernel/drivers/cpufreq/ every
+    build (final content identical).

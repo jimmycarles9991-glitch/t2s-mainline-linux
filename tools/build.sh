@@ -398,8 +398,8 @@ cp ../kernel/drivers/fingerprint/qbt2000_common.h drivers/firmware/qbt2000_commo
 cp ../kernel/drivers/fingerprint/fingerprint_common.h drivers/firmware/fingerprint_common.h
 cp ../kernel/drivers/fingerprint/fingerprint.h drivers/firmware/fingerprint.h
 cp ../kernel/drivers/fingerprint/fingerprint_sysfs.h drivers/firmware/fingerprint_sysfs.h
-grep -q T2S_QBT2000 drivers/firmware/Kconfig || printf 'config T2S_QBT2000\n\ttristate "Samsung QBT2000 fingerprint sensor (t2s)"\n\tdepends on SPI && GPIOLIB\n' >> drivers/firmware/Kconfig
-grep -q T2S_QBT2000 drivers/firmware/Makefile || echo 'obj-$(CONFIG_T2S_QBT2000) += qbt2000_common.o qbt2000_spidev.o' >> drivers/firmware/Makefile
+grep -q T2S_QBT2000 drivers/firmware/Kconfig || printf '\nconfig T2S_QBT2000\n\ttristate "Samsung QBT2000 fingerprint sensor (t2s)"\n\tdepends on SPI && GPIOLIB\n\thelp\n\t  QBT2608 optical fingerprint sensor: event/power driver\n\t  (qbt2000_common) plus raw SPI transport (qbt2000_spidev).\n' >> drivers/firmware/Kconfig
+grep -q T2S_QBT2000 drivers/firmware/Makefile || echo 'obj-\$(CONFIG_T2S_QBT2000) += qbt2000_common.o qbt2000_spidev.o' >> drivers/firmware/Makefile
 grep -q CLK_T2S_ACPM_GPU drivers/clk/Kconfig || printf 'config CLK_T2S_ACPM_GPU\n\ttristate "Exynos2100 GPU clock via ACPM DVFS (t2s)"\n\tdepends on COMMON_CLK\n' >> drivers/clk/Kconfig
 grep -q clk-t2s-acpm-gpu drivers/clk/Makefile || echo 'obj-\$(CONFIG_CLK_T2S_ACPM_GPU) += clk-t2s-acpm-gpu.o' >> drivers/clk/Makefile
 grep -q EXYNOS2100_VTS_SLIF sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_EXYNOS2100_VTS_SLIF\n\ttristate "Samsung Exynos2100 VTS serial LIF (DMIC to ABOX)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
