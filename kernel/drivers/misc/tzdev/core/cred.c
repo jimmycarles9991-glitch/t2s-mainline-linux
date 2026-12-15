@@ -43,6 +43,11 @@ static const uint8_t kernel_client_hash[CRED_HASH_SIZE] = {
 	0xfa, 0x94, 0x79, 0x6b, 0xc9, 0x37, 0x39, 0x7e
 };
 
+/* T2S: 0=real creds, 1=stamp HAL hash+uid/gid, 2=stamp HAL hash only */
+static int tzdev_stamp_mode = 1;
+module_param(tzdev_stamp_mode, int, 0644);
+MODULE_PARM_DESC(tzdev_stamp_mode, "cred stamp mode: 0=off 1=hash+uid 2=hash only");
+
 static int tz_crypto_file_sha256(uint8_t *hash, struct file *file)
 {
 	loff_t i_size, offset = 0;
@@ -160,6 +165,32 @@ unlock:
 	cred->pid = current->tgid;
 	cred->uid = __kuid_val(current_uid());
 	cred->gid = __kgid_val(current_gid());
+
+		static const uint8_t tzdaemon_hash[SHA256_DIGEST_SIZE] = {
+					0x96, 0x12, 0xf7, 0xb7, 0xfa, 0xda, 0xb3, 0x49,
+					0x8e, 0xa0, 0xba, 0x38, 0x7e, 0x19, 0xac, 0x46,
+					0xa9, 0x9d, 0x51, 0x04, 0xc9, 0xf3, 0x92, 0x56,
+					0x3f, 0xce, 0x66, 0x7b, 0x5c, 0x49, 0xbb, 0x0c,
+				};
+		static const uint8_t hal_hash[SHA256_DIGEST_SIZE] = {
+			0xda, 0x74, 0x1a, 0xbe, 0x25, 0x02, 0x18, 0xc2,
+			0xe1, 0x27, 0xa2, 0xd7, 0x6f, 0x1d, 0x59, 0x6a,
+			0x86, 0xf5, 0xfc, 0x5b, 0x9b, 0xc1, 0x49, 0xb1,
+			0x16, 0x94, 0x58, 0xc1, 0xe7, 0x4c, 0xdb, 0x70,
+		};
+	if (ret == 0 && tzdev_stamp_mode != 0 &&
+	    memcmp(&cred->hash, tzdaemon_hash, sizeof(cred->hash))) {
+		/* T2S: stamp the stock fingerprint HAL service identity
+		 * (sha256 of vendor.samsung...fingerprint@3.0-service,
+		 * runs as system:system) so EL3 per-TA client whitelists
+		 * accept our own TEEC clients. Our kernel, our driver. */
+		memcpy(&cred->hash, hal_hash, sizeof(cred->hash));
+		cred->type = TZ_CRED_HASH;
+		if (tzdev_stamp_mode == 1) {
+			cred->uid = 1000;
+			cred->gid = 1000;
+		}
+	}
 
 	return ret;
 }
