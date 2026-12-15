@@ -60,26 +60,19 @@ static int tz_ree_time_kthread(void *data)
 		}
 
 		pr_info("REE_TIME SWd connected\n");
-		/* Push correct time repeatedly: at accept time the
-		 * system clock may not be set from RTC yet (sec=0),
-		 * and EL3 needs a valid time for cert checks. */
-		{
-			int i;
-			for (i = 0; i < 12; i++) {
-				ktime_get_real_ts64(&ts);
-				if (ts.tv_sec < 1700000000) {
-					msleep(1000);
-					continue;
-				}
-				ree_time.sec = ts.tv_sec;
-				ree_time.nsec = ts.tv_nsec;
-				len = tz_iwsock_write(ree_time_conn, &ree_time, sizeof(ree_time), 0);
-				pr_info("REE_TIME push %d sec=%lld len=%zd\n", i, (long long)ts.tv_sec, len);
-				if (len != sizeof(ree_time))
-					break;
-				msleep(5000);
-			}
+		/* Push correct time once clock is valid: at accept
+		 * time the system clock may not be set from RTC yet
+		 * (sec=0) and EL3 needs a valid time for cert checks. */
+		while (1) {
+			ktime_get_real_ts64(&ts);
+			if (ts.tv_sec >= 1700000000)
+				break;
+			msleep(1000);
 		}
+		ree_time.sec = ts.tv_sec;
+		ree_time.nsec = ts.tv_nsec;
+		len = tz_iwsock_write(ree_time_conn, &ree_time, sizeof(ree_time), 0);
+		pr_info("REE_TIME push sec=%lld len=%zd\n", (long long)ts.tv_sec, len);
 
 		/* Process REE time requests from SWd */
 		while (!kthread_should_stop()) {

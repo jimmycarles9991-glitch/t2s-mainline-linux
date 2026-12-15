@@ -3,7 +3,7 @@
 
 Profiles:
   saver       userspace low fixed freqs, GPU 221 MHz, charge cap 0.5 A
-  balanced    ondemand governor, capped ceilings, GPU 585 MHz, PD charge
+  balanced    ondemand governor, capped ceilings, GPU 676 MHz, PD charge
   performance performance governor at stock-max caps, GPU 858 MHz, PD max
   auto        ondemand; load-based switching balanced <-> performance
 
@@ -30,7 +30,7 @@ PROFILES = {
     "balanced": {
         "gov": "schedutil",
         "caps": {0: 1560000, 4: 2288000, 7: 2608000},
-        "gpu": 585000000,
+        "gpu": 676000000,
         "charge_ua": 2025000,
     },
     "performance": {

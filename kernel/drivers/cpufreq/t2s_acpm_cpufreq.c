@@ -12,7 +12,7 @@
  * does exactly that: .target_index calls set_rate inline, waits out
  * the 5ms budget, and only then returns. Boost OPPs above stock caps
  * (2210/2808/2912 MHz) are excluded from the tables like vendor.
- * GPU: one-shot fixed raise to 585 MHz at init (ACPM id 11, firmware
+ * GPU: one-shot fixed raise to 676 MHz at init (ACPM id 11, firmware
  * applies ECT ASV voltage; no AP voltage work). Full GPU DVFS via
  * devfreq is future work.
  *
@@ -37,7 +37,7 @@
 
 #define T2S_DVFS_CHAN	5
 #define T2S_GPU_ID	11
-#define T2S_GPU_RATE_HZ	585000000UL
+#define T2S_GPU_RATE_HZ	676000000UL
 #define T2S_SETTLE_US	5000
 
 static bool t2s_cpufreq_live_dvfs;
