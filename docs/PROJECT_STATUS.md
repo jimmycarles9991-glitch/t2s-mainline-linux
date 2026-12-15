@@ -834,3 +834,22 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     Note: 0100's drivers/cpufreq/t2s_acpm_cpufreq.c is stale -
     build.sh cp overwrites it from kernel/drivers/cpufreq/ every
     build (final content identical).
+  - Bisect update 6 (2026-12-15): proper clk-driver path built and
+    tested. Root causes of earlier SPI2 boot hangs found: (1) no
+    CONFIG_EXYNOS_ARM64_COMMON_CLK in config (driver never compiled),
+    (2) no cmu_peric0 DT node, (3) stock 2200-layout gate offsets in
+    peric0_clk_regs hang the probe on 2100 hw (offset 0x2000 TZPC
+    gate read stalls the fabric - pinpointed via probe-module
+    one-at-a-time reads with on-disk markers). Fix (patch 0304):
+    enable samsung common clk, add cmu_peric0 node, USI02 mux/div/
+    gates with 2100 cmucal offsets (oscclk parents, no CMU_TOP),
+    SYSREG pclk CLK_IS_CRITICAL, 2100-only clk_regs list. Peric0
+    clocks now register cleanly at boot. BUT enabling spi2 still
+    hangs at exynos-usi probe: regmap SW_CONF write to
+    sysreg_peri+0x14 stalls the fabric even with every clock in
+    the chain prepared via the clk framework (NFC slice +0x1c
+    writes fine). Conclusion: the USI2 SW_CONF slice is
+    secure-guarded (per-register security, consistent with TZ
+    owning fingerprint SPI); no AP-side path exists. spi2 DT
+    stays disabled; clk groundwork retained. Fingerprint remains
+    parked at stage-1a.

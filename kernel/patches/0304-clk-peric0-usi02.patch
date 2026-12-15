@@ -1,0 +1,165 @@
+diff --git a/drivers/clk/samsung/clk-exynos2200.c b/drivers/clk/samsung/clk-exynos2200.c
+index 6a6ac34f9..9154c7c27 100644
+--- a/drivers/clk/samsung/clk-exynos2200.c
++++ b/drivers/clk/samsung/clk-exynos2200.c
+@@ -21,7 +21,7 @@
+ #define CLKS_NR_PERIS			(CLK_DOUT_PERIS_DDD_CTRL + 1)
+ #define CLKS_NR_CMGP			(CLK_DOUT_CMGP_USI6 + 1)
+ #define CLKS_NR_HSI0			(CLK_DOUT_DIV_CLK_HSI0_EUSB + 1)
+-#define CLKS_NR_PERIC0			(CLK_DOUT_PERIC0_USI04 + 1)
++#define CLKS_NR_PERIC0			(CLK_GOUT_PERIC0_SYSREG_PCLK + 1)
+ #define CLKS_NR_PERIC1			(CLK_DOUT_PERIC1_USI10 + 1)
+ #define CLKS_NR_PERIC2			(CLK_DOUT_PERIC2_USI11 + 1)
+ #define CLKS_NR_UFS			(CLK_MOUT_UFS_UFS_EMBD_USER + 1)
+@@ -2893,8 +2893,10 @@ static const struct samsung_cmu_info hsi0_cmu_info __initconst = {
+ #define PLL_CON1_MUX_CLKCMU_PERIC0_NOC_USER						0x624
+ #define CLK_CON_MUX_MUX_CLK_PERIC0_I2C							0x1000
+ #define CLK_CON_MUX_MUX_CLK_PERIC0_USI04						0x1010
++#define CLK_CON_MUX_MUX_CLK_PERIC0_USI02						0x100c
+ #define CLK_CON_DIV_DIV_CLK_PERIC0_I2C							0x1800
+ #define CLK_CON_DIV_DIV_CLK_PERIC0_USI04						0x1810
++#define CLK_CON_DIV_DIV_CLK_PERIC0_USI02						0x180c
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_D_TZPC_PERIC0_IPCLKPORT_PCLK			0x2000
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_GPIO_PERIC0_IPCLKPORT_PCLK			0x2004
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_CMU_PERIC0_IPCLKPORT_PCLK			0x2008
+@@ -2915,6 +2917,11 @@ static const struct samsung_cmu_info hsi0_cmu_info __initconst = {
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C02_IPCLKPORT_I_PCLK				0x2044
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C02_IPCLKPORT_I_SCLK				0x2048
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_I2C_IPCLKPORT_CLK		0x204c
++/* Exynos2100 (cmucal) USI02 + SYSREG gates: CG_VAL bit21, MANUAL bit20 */
++#define CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_USI02_IPCLKPORT_CLK	0x20c4
++#define CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_TOP0_IPCLKPORT_IPCLK_9		0x2044
++#define CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_TOP0_IPCLKPORT_PCLK_9		0x2074
++#define CLK_CON_GAT_CLK_BLK_PERIC0_UID_SYSREG_PERIC0_IPCLKPORT_PCLK		0x20e4
+ #define CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_NOCP_IPCLKPORT_CLK	0x2050
+ 
+ static const unsigned long peric0_clk_regs[] __initconst = {
+@@ -2928,27 +2935,12 @@ static const unsigned long peric0_clk_regs[] __initconst = {
+ 	CLK_CON_MUX_MUX_CLK_PERIC0_USI04,
+ 	CLK_CON_DIV_DIV_CLK_PERIC0_I2C,
+ 	CLK_CON_DIV_DIV_CLK_PERIC0_USI04,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_D_TZPC_PERIC0_IPCLKPORT_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_GPIO_PERIC0_IPCLKPORT_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_CMU_PERIC0_IPCLKPORT_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_CLK_PERIC0_FREE_OSCCLK_IPCLKPORT_CLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_CLK_PERIC0_I2C_IPCLKPORT_CLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_CLK_PERIC0_NOCP_IPCLKPORT_CLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_USI04_IPCLKPORT_CLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_SLH_AXI_MI_P_PERIC0_IPCLKPORT_I_CLK,
++	CLK_CON_MUX_MUX_CLK_PERIC0_USI02,
++	CLK_CON_DIV_DIV_CLK_PERIC0_USI02,
++	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_USI02_IPCLKPORT_CLK,
++	CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_TOP0_IPCLKPORT_IPCLK_9,
++	CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_TOP0_IPCLKPORT_PCLK_9,
+ 	CLK_CON_GAT_CLK_BLK_PERIC0_UID_SYSREG_PERIC0_IPCLKPORT_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_USI04_I2C_IPCLKPORT_IPCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_USI04_I2C_IPCLKPORT_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_USI04_USI_IPCLKPORT_IPCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_USI04_USI_IPCLKPORT_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C00_IPCLKPORT_I_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C00_IPCLKPORT_I_SCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C01_IPCLKPORT_I_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C01_IPCLKPORT_I_SCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C02_IPCLKPORT_I_PCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_I3C02_IPCLKPORT_I_SCLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_I2C_IPCLKPORT_CLK,
+-	CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_NOCP_IPCLKPORT_CLK,
+ };
+ 
+ PNAME(mout_peric0_ip0_user_p)	= { "oscclk", "dout_cmu_peric0_ip0" };
+@@ -2958,6 +2950,9 @@ PNAME(mout_peric0_i2c_p)	= { "oscclk", "mout_peric0_ip0_user",
+ 				    "mout_peric0_ip0_user", "oscclk" };
+ PNAME(mout_peric0_usi04_p)	= { "oscclk", "mout_peric0_ip0_user",
+ 				    "mout_peric0_ip0_user", "oscclk" };
++/* t2s: Exynos2100 USI02 parents all oscclk (no CMU_TOP provider in
++ * this tree; cmucal sel0 = OSCCLK_PERIC0 direct anyway) */
++PNAME(mout_peric0_usi02_p)	= { "oscclk", "oscclk", "oscclk", "oscclk" };
+ 
+ static const struct samsung_mux_clock peric0_mux_clks[] __initconst = {
+ 	MUX(CLK_MOUT_PERIC0_IP0_USER, "mout_peric0_ip0_user",
+@@ -2970,6 +2965,8 @@ static const struct samsung_mux_clock peric0_mux_clks[] __initconst = {
+ 	    CLK_CON_MUX_MUX_CLK_PERIC0_I2C, 0, 2),
+ 	MUX(CLK_MOUT_PERIC0_USI04, "mout_peric0_usi04", mout_peric0_usi04_p,
+ 	    CLK_CON_MUX_MUX_CLK_PERIC0_USI04, 0, 2),
++	MUX(CLK_MOUT_PERIC0_USI02, "mout_peric0_usi02", mout_peric0_usi02_p,
++	    CLK_CON_MUX_MUX_CLK_PERIC0_USI02, 0, 2),
+ };
+ 
+ static const struct samsung_div_clock peric0_div_clks[] __initconst = {
+@@ -2977,6 +2974,30 @@ static const struct samsung_div_clock peric0_div_clks[] __initconst = {
+ 	    CLK_CON_DIV_DIV_CLK_PERIC0_I2C, 0, 4),
+ 	DIV(CLK_DOUT_PERIC0_USI04, "dout_peric0_usi04", "mout_peric0_usi04",
+ 	    CLK_CON_DIV_DIV_CLK_PERIC0_USI04, 0, 7),
++	DIV(CLK_DOUT_PERIC0_USI02, "dout_peric0_usi02", "mout_peric0_usi02",
++	    CLK_CON_DIV_DIV_CLK_PERIC0_USI02, 0, 7),
++};
++
++/* t2s: Exynos2100 USI02 gate chain (cmucal offsets) + SYSREG pclk.
++ * Gate bit = CG_VAL (21). SYSREG is CLK_IS_CRITICAL so sysreg
++ * SW_CONF writes never stall on a gated slice. */
++static const struct samsung_gate_clock peric0_gate_clks[] __initconst = {
++	GATE(CLK_GOUT_PERIC0_USI02_SR, "gout_peric0_usi02_sr",
++	     "dout_peric0_usi02",
++	     CLK_CON_GAT_CLK_BLK_PERIC0_UID_RSTNSYNC_SR_CLK_PERIC0_USI02_IPCLKPORT_CLK,
++	     21, 0, 0),
++	GATE(CLK_GOUT_PERIC0_USI02_USI_IPCLK, "gout_peric0_usi02_usi_ipclk",
++	     "gout_peric0_usi02_sr",
++	     CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_TOP0_IPCLKPORT_IPCLK_9,
++	     21, 0, 0),
++	GATE(CLK_GOUT_PERIC0_USI02_USI_PCLK, "gout_peric0_usi02_usi_pclk",
++	     "oscclk",
++	     CLK_CON_GAT_CLK_BLK_PERIC0_UID_PERIC0_TOP0_IPCLKPORT_PCLK_9,
++	     21, 0, 0),
++	GATE(CLK_GOUT_PERIC0_SYSREG_PCLK, "gout_peric0_sysreg_pclk",
++	     "oscclk",
++	     CLK_CON_GAT_CLK_BLK_PERIC0_UID_SYSREG_PERIC0_IPCLKPORT_PCLK,
++	     21, CLK_IS_CRITICAL, 0),
+ };
+ 
+ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
+@@ -2984,6 +3005,8 @@ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
+ 	.nr_mux_clks		= ARRAY_SIZE(peric0_mux_clks),
+ 	.div_clks		= peric0_div_clks,
+ 	.nr_div_clks		= ARRAY_SIZE(peric0_div_clks),
++	.gate_clks		= peric0_gate_clks,
++	.nr_gate_clks		= ARRAY_SIZE(peric0_gate_clks),
+ 	.nr_clk_ids		= CLKS_NR_PERIC0,
+ 	.clk_regs		= peric0_clk_regs,
+ 	.nr_clk_regs		= ARRAY_SIZE(peric0_clk_regs),
+@@ -3875,13 +3898,19 @@ static const struct samsung_cmu_info vts_cmu_info __initconst = {
+ 	.clk_name		= "dmic",
+ };
+ 
++static volatile u32 __iomem *t2s_mark;
++static void t2s_stage(u32 v) { if (t2s_mark) WRITE_ONCE(*t2s_mark, v); }
+ static int __init exynos2200_cmu_probe(struct platform_device *pdev)
+ {
+ 	const struct samsung_cmu_info *info;
+ 	struct device *dev = &pdev->dev;
+ 
++	t2s_mark = ioremap(0x9a000000, 4096);
++	t2s_stage(0x11110001);
+ 	info = of_device_get_match_data(dev);
++	t2s_stage(0x11110002);
+ 	exynos_arm64_register_cmu(dev, dev->of_node, info);
++	t2s_stage(0x11110009);
+ 
+ 	return 0;
+ }
+diff --git a/include/dt-bindings/clock/samsung,exynos2200-cmu.h b/include/dt-bindings/clock/samsung,exynos2200-cmu.h
+index 310552be0..705dec6e9 100644
+--- a/include/dt-bindings/clock/samsung,exynos2200-cmu.h
++++ b/include/dt-bindings/clock/samsung,exynos2200-cmu.h
+@@ -351,6 +351,12 @@
+ 
+ #define CLK_DOUT_PERIC0_I2C			6
+ #define CLK_DOUT_PERIC0_USI04			7
++#define CLK_MOUT_PERIC0_USI02			8
++#define CLK_DOUT_PERIC0_USI02			9
++#define CLK_GOUT_PERIC0_USI02_SR		10
++#define CLK_GOUT_PERIC0_USI02_USI_IPCLK	11
++#define CLK_GOUT_PERIC0_USI02_USI_PCLK	12
++#define CLK_GOUT_PERIC0_SYSREG_PCLK		13
+ 
+ /* CMU_PERIC1 */
+ #define CLK_MOUT_PERIC1_IP0_USER		1

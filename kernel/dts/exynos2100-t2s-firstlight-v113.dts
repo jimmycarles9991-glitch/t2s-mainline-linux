@@ -606,6 +606,20 @@ reserved-memory {
 		clock-output-names = "spi2";
 	};
 
+	/* CMU_PERIC0 clock controller (mainline clk-exynos2200 driver,
+	 * Exynos2100 USI02 clocks added in clk-exynos2200.c t2s patch).
+	 * Parents are oscclk-only: no CMU_TOP provider in this tree. */
+	cmu_peric0: clock-controller@10400000 {
+		compatible = "samsung,exynos2200-cmu-peric0";
+		/* reg size 0x10000: samsung_is_auto_capable() -> init_auto,
+		 * skips exynos_arm64_init_clocks gate-reg MANUAL writes
+		 * (2200-layout offsets hang on 2100 hw) */
+		reg = <0x0 0x10400000 0x0 0x10000>;
+		#clock-cells = <1>;
+		clocks = <&clk_osc>;
+		clock-names = "oscclk";
+	};
+
 	clk_pdma0: clock-pdma0 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -2233,11 +2247,14 @@ tsp_attn_irq: tsp-attn-irq {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		clocks = <&clk_spi2>, <&clk_spi2>;
+		/* t2s: real CMU_PERIC0 gates (IDs in exynos2200-cmu.h):
+		 * pclk = GOUT_PERIC0_USI02_USI_PCLK(12), ipclk = IPCLK(11) */
+		clocks = <&cmu_peric0 12>, <&cmu_peric0 11>;
 		clock-names = "pclk", "ipclk";
-		/* DISABLED: spi2 probe hangs on unclocked PERIC bus (LK leaves
-		 * USI2 clocks gated; TZ owns this SPI on stock). Re-enable
-		 * only with real CMU_PERIC clock ungating. */
+		/* DISABLED: SW_CONF+0x14 write stalls the fabric even with the
+		 * full clk-driver clock chain prepared (secure sysreg slice;
+		 * TZ owns fingerprint SPI on stock). Keep clocks registered
+		 * for future work; do not enable until slice is accessible. */
 		status = "disabled";
 
 		spi2: spi@10590000 {
@@ -2246,7 +2263,7 @@ tsp_attn_irq: tsp-attn-irq {
 			interrupts = <GIC_SPI 520 IRQ_TYPE_LEVEL_HIGH>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			clocks = <&clk_spi2>, <&clk_spi2>;
+			clocks = <&cmu_peric0 9>, <&cmu_peric0 12>;
 			clock-names = "spi", "spi_busclk0";
 			samsung,spi-fifosize = <64>;
 			samsung,spi-src-clk = <0>;
