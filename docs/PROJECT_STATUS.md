@@ -723,3 +723,11 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
   clock-controller windows, or accept SPI parked. Phone modules:
   qbt2000_common/qbt2000_spidev loaded via t2s-audio.service insmods
   (pushroot installs), LDO24 builtin in kernel image.
+  - Bisect update: wrapper-only build also hangs (exynos-usi probe
+    reads USI_CON on gated ipclk). Direct USI_CON read (0x105900c4)
+    hangs the SoC: USI2 clock is definitively gated at mainline boot.
+    Gate-page reads at assumed CMU_PERIC0 base 0x10400000 all return
+    0x200000 (uninformative); mux-page reads hang. E2100 PERIC0
+    register map is CAL-firmware-owned, not in any available source
+    (E990 LKML series maps do not transfer). SPI parked until the
+    USI02 gate/mux/div identification is solved from TRM/dumps.
