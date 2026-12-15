@@ -866,3 +866,18 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     No AP-side path remains that does not require the Samsung
     TEE stack (Kinibi/tzdev trustlet loading + HAL userspace).
     spi2 stays disabled in DT; peric0 clocks remain registered.
+  - Bisect update 8 (2026-12-15): TEE route opened. Ported stock
+    tzdev (TEEGris client, ~14k lines) to mainline 7.3-rc5
+    (class_create, sha2-only crypto header, freezer API removal,
+    cpus_read_lock, ktime_get_real_ts64, pin_user_pages_remote
+    signature, vm_flags_set/clear, unexported-symbol replacements,
+    MODULE_IMPORT_NS removal). Verified on hardware: module loads,
+    EL3 SMC handshake completes (version/sysconf/iwio/iwsock all
+    init clean), /dev/tzdev + tziwshmem + tziwsock appear, IWI
+    event/panic IRQs (SPI 868/869 via new teegris DT node) work.
+    Key fixes: CONFIG_TZDEV_SK_MULTICORE=y (stock; single-aux-
+    channel mutex deadlocks against EL3 during SOCKET_EVENTS
+    connect) and IWI DT-index mode (EVENT=0/PANIC=1 + node).
+    Next: deploy FINGER trustlet (vendor/tee/...46494e474502)
+    via tzdaemon, then HAL service. Patch 0305 + sources in
+    kernel/drivers/misc/tzdev/.
