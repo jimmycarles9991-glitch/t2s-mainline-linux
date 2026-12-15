@@ -8,7 +8,7 @@
  * driver: one request at a time under mutex, 5ms settle budget).
  * get_rate readback is stale on E2100 (firmware replies boot/min
  * value), so we cache the last requested rate. Initial cache = the
- * 676 MHz one-shot the cpufreq module also applies at load.
+ * 767 MHz one-shot the cpufreq module also applies at load.
  */
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
@@ -20,7 +20,7 @@
 
 #define T2S_GPU_CHAN	5
 #define T2S_GPU_ID	11
-#define T2S_GPU_INIT_HZ	676000000UL
+#define T2S_GPU_INIT_HZ	767000000UL
 
 struct t2s_gpu_clk {
 	struct clk_hw hw;
