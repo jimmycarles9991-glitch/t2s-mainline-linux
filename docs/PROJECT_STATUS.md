@@ -986,3 +986,18 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     path complete for resident TAs; file-TA loading blocked at
     EL3 ACSD Driver[2]. Phone healthy on b87d5f95 (deploy off,
     mode3 default, TZLOG on, tzdaemon insmod delayed 20s).
+  - Bisect update 13 (2026-12-15): container upload paths all
+    panic EL3 userboot (tzinitd.c:52) regardless of cred
+    (kernel/tzdaemon/HAL stamps) or timing (built-in early
+    attach 0.4s, module late attach 30s). EL3 log root cause:
+    get_tapp_status "Can not open Driver [2]: ENOENT" -> ACSD
+    check fails -> verify_ta_image fails -> SECURITY. Stock
+    Android (JHZC2 boot+vendor_boot on this device) enrolls
+    fingerprints fine, and returning to mainline keeps the
+    gate -- EL3 drivers register only under the stock NWd
+    sequence. Verified-boot state=2/unlocked noted as likely
+    contributor. Final config: tzdev built-in (no deploy,
+    stamp mode3 default, TZLOG on), startup.tzar present at
+    /vendor/tee/startup.tzar, phone healthy. Fingerprint
+    parked: TEEC client path proven for resident TAs; file-TA
+    loading blocked at EL3 ACSD.
