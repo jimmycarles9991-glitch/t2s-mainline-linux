@@ -70,7 +70,7 @@ static struct snd_soc_dai_driver exynos2100_dais[] = {
 		.capture = {
 			.stream_name = "Capture",
 			.channels_min = 2,
-			.channels_max = 2,
+			.channels_max = 4,
 			.rates = SNDRV_PCM_RATE_48000,
 			.formats = SNDRV_PCM_FMTBIT_S16_LE,
 		},

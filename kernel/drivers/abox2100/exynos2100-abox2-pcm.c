@@ -59,7 +59,7 @@ static const struct snd_pcm_hardware abox_pcm_hardware_capture = {
 	.rate_min = 48000,
 	.rate_max = 48000,
 	.channels_min = 2,
-	.channels_max = 2,
+	.channels_max = 4,
 	.buffer_bytes_max = ABOX_PCM_BUFFER_SIZE,
 	.period_bytes_min = 128,
 	.period_bytes_max = ABOX_PCM_PERIOD_MAX,
@@ -345,7 +345,7 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
 				   0xff00U, 2U << 8);
 		regmap_update_bits(abox->regmap,
 				   ABOX2100_SPUM_CTRL_SIFM_CH_CTRL0,
-				   0xf00U, 1U << 8);
+				   0xf00U, (params_channels(params) - 1) << 8);
 		/* ASRC2 sync config (inactive with FC ASRC=0; stock values) */
 		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x00, 0x0ff000bc);
 		regmap_write(abox->regmap, ABOX2100_SPUM_ASRC_BASE + 2 * ABOX2100_SPUM_ASRC_ITV + 0x10, 0x00010000);

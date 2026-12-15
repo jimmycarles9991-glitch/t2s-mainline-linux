@@ -43,6 +43,8 @@
 #include <linux/kthread.h>
 #include <linux/regmap.h>
 #include <linux/completion.h>
+#include <linux/remoteproc.h>
+#include <linux/remoteproc/exynos2100_abox.h>
 
 #define SFR_BASE	0x18c50000
 #define SFR_SIZE	0x8000
@@ -644,7 +646,102 @@ static ssize_t cmd_write(struct file *f, const char __user *ubuf, size_t len,
 			}
 			pr_info("t2s-bypass: filled amp=%#x\n", amp24);
 		}
-	} else if (!strcmp(cmd, "cap")) {
+	} else if (!strcmp(cmd, "cap4") || !strcmp(cmd, "cap6")) {
+		/* WDMA4 capture of SIFS1 tap (direct RDMA8 path check):
+		 * NSRC4 (ASRC-free) <- SIFS1, SIFM4 -> WDMA4, S32/2ch. */
+		u32 v;
+		const u32 W4 = 0x3400;
+		s32 *p = capbuf;
+		size_t i, nonzero = 0;
+		s32 maxabs = 0;
+
+		memset(capbuf, 0, BUF_BYTES);
+		/* ROUTE_CTRL4 NSRC4 = SIFS1 (2) / UAIF6 (14) for cap6 */
+		v = readl(sfr + 0x0074);
+		writel((v & ~0x1fU) | (!strcmp(cmd, "cap6") ? 14U : 2U),
+		       sfr + 0x0074);
+		/* SPUM FC2 NSRC4 lane: OUT=WDMA, ASRC=0 */
+		v = readl(sfr + 0x0408);
+		v &= ~0xffffU;
+		writel(v, sfr + 0x0408);
+		/* SIFM4: NUM=1 (2ch), EN */
+		v = readl(sfr + 0x0468);
+		v = (v & ~0xf00U) | (1U << 11) | (1U << 8);
+		writel(v, sfr + 0x0468);
+		/* SIFM_CH_SEL SIFM4 byte (0x494 bits 7:0) = ch0,1 */
+		v = readl(sfr + 0x0494);
+		v = (v & ~0xffU) | 0x03U;
+		writel(v, sfr + 0x0494);
+		/* SBANK_NSRC4 512B */
+		writel(0x02000800, sfr + 0x0510);
+		pr_info("t2s-bypass: cap4 ROUTE4=%08x FC2=%08x SIFM4C=%08x\n",
+			readl(sfr + 0x0074), readl(sfr + 0x0408), readl(sfr + 0x0468));
+		/* WDMA goes through SysMMU_AUD (translated domain attached
+		 * by the rproc): map capbuf at the stock WDMA4 IOVA. */
+		{
+			struct device_node *np =
+				of_find_node_by_path("/abox@18c50000");
+			struct rproc *rp = NULL;
+			u32 iova;
+
+			if (np) {
+				rp = rproc_get_by_phandle(np->phandle);
+				of_node_put(np);
+			}
+			iova = 0x92400000U;
+			if (rp) {
+				int mret = abox_map_buffer(rp, iova, cap_pa,
+							   BUF_BYTES);
+
+				pr_info("t2s-bypass: cap4 iommu_map %pad->%#x ret=%d\n",
+					&cap_pa, iova, mret);
+				if (mret)
+					iova = (u32)cap_pa;
+			} else {
+				iova = (u32)cap_pa;
+			}
+			writel(0, sfr + W4 + 0x00);
+			writel(iova, sfr + W4 + 0x08);
+			writel(iova + BUF_BYTES, sfr + W4 + 0x0c);
+			writel(0x4000, sfr + W4 + 0x10);
+			writel(iova, sfr + W4 + 0x14);
+		}
+		writel(0x00800000, sfr + W4 + 0x18);
+		writel(0x00030000, sfr + W4 + 0x24);
+		wmb();
+		if (!strcmp(cmd, "cap6")) {
+			/* S16/2ch: FORMAT=9, BIT_CTRL DST=1 */
+			writel((4U << 19) | (9U << 8) | (1U << 5) | 1U, sfr + W4 + 0x00);
+			writel(1U << 16, sfr + W4 + 0x24);
+			/* UAIF6 MIC_ENABLE on (driver normally does it) */
+			v = readl(sfr + 0xc60);
+			writel(v | 0x12, sfr + 0xc60);
+			/* QCH UAIF6 bit8 */
+			v = readl(sfr + 0x48);
+			writel(v | (1U << 8), sfr + 0x48);
+		} else {
+			writel((4U << 19) | (25U << 8) | (1U << 5) | 1U, sfr + W4 + 0x00);
+		}
+		msleep(1500);
+		writel(readl(sfr + W4 + 0x00) & ~1U, sfr + W4 + 0x00);
+		msleep(20);
+		for (i = 0; i < BUF_BYTES / 4; i++) {
+			s32 sv = p[i];
+
+			if (sv) {
+				nonzero++;
+				if (sv < 0)
+					sv = -sv;
+				if (sv > maxabs)
+					maxabs = sv;
+			}
+		}
+		pr_info("t2s-bypass: cap4 done STATUS=%08x ADD=%08x nonzero=%zu/%zu maxabs=%#x\n",
+			readl(sfr + W4 + 0x30), readl(sfr + W4 + 0x38),
+			nonzero, BUF_BYTES / 4, maxabs);
+		for (i = 0; i < 32; i++)
+			pr_info("t2s-bypass: cap4[%zu]=%08x\n", i, (u32)p[i]);
+	} else if (!strcmp(cmd, "cap") || !strcmp(cmd, "cap1s")) {
 		/* WDMA1 capture of SIFS0 tap, config from stock recording dump */
 		u32 v;
 		const u32 W1 = 0x3100;
@@ -653,8 +750,30 @@ static ssize_t cmd_write(struct file *f, const char __user *ubuf, size_t len,
 		s32 maxabs = 0;
 
 		memset(capbuf, 0, BUF_BYTES);
-		/* ROUTE_CTRL3 NSRC1 = SIFS0 (1) */
-		writel(0x00000100, sfr + 0x0070);
+		/* ROUTE_CTRL3 NSRC1 = SIFS0 (1); cap1s: SIFS1 (2) */
+		if (!strcmp(cmd, "cap1s")) {
+			v = readl(sfr + 0x0070);
+			writel((v & ~0xff00U) | (2U << 8), sfr + 0x0070);
+			/* map capbuf at WDMA1 IOVA 0x92100000 */
+			{
+				struct device_node *np =
+					of_find_node_by_path("/abox@18c50000");
+				struct rproc *rp = NULL;
+
+				if (np) {
+					rp = rproc_get_by_phandle(np->phandle);
+					of_node_put(np);
+				}
+				if (rp) {
+					int mret = abox_map_buffer(rp, 0x92100000U,
+								   cap_pa, BUF_BYTES);
+
+					pr_info("t2s-bypass: cap1s iommu_map ret=%d\n", mret);
+				}
+			}
+		} else {
+			writel(0x00000100, sfr + 0x0070);
+		}
 		/* SPUM FC1 lane: USG on, OUT=WDMA */
 		v = readl(sfr + 0x0400);
 		v &= ~(0xffffU << 16);
@@ -674,11 +793,15 @@ static ssize_t cmd_write(struct file *f, const char __user *ubuf, size_t len,
 		pr_info("t2s-bypass: cap ROUTE3=%08x FC=%08x CH=%08x\n",
 			readl(sfr + 0x0070), readl(sfr + 0x0400),
 			readl(sfr + 0x0464));
-		writel(0, sfr + W1 + 0x00);
-		writel((u32)cap_pa, sfr + W1 + 0x08);
-		writel((u32)(cap_pa + BUF_BYTES), sfr + W1 + 0x0c);
-		writel(0x8000, sfr + W1 + 0x10);
-		writel((u32)cap_pa, sfr + W1 + 0x14);
+		{
+			u32 baddr = !strcmp(cmd, "cap1s") ? 0x92100000U : (u32)cap_pa;
+
+			writel(0, sfr + W1 + 0x00);
+			writel(baddr, sfr + W1 + 0x08);
+			writel(baddr + BUF_BYTES, sfr + W1 + 0x0c);
+			writel(0x8000, sfr + W1 + 0x10);
+			writel(baddr, sfr + W1 + 0x14);
+		}
 		writel(0x00800000, sfr + W1 + 0x18);
 		writel(0x00010000, sfr + W1 + 0x24);
 		wmb();
@@ -1084,12 +1207,10 @@ static int __init t2s_bypass_init(void)
 	pdev = platform_device_alloc("t2s-abox-bypass", -1);
 	if (!pdev)
 		return -ENOMEM;
-	{
-		struct device_node *np = of_find_node_by_path("/abox@18c50000");
-
-		if (np)
-			pdev->dev.of_node = np;
-	}
+	/* NOTE: no of_node on purpose (2026-12-14): attaching the ABOX OF
+	 * node a second time conflicts with the rproc device/iommu group
+	 * and rebooted the phone. SFR/CMU are ioremapped by PA below; the
+	 * pinmux-borrow in do_run finds the uaif node by path itself. */
 	ret = platform_device_add(pdev);
 	if (ret) {
 		platform_device_put(pdev);

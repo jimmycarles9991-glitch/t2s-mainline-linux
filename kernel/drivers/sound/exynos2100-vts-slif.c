@@ -64,7 +64,7 @@
 #define DMIC_AUD_ENABLE_ON		0xa0030000
 #define DMIC_AUD_ENABLE_OFF		0x20030000
 #define DMIC_AUD_CONTROL		0x4
-#define DMIC_AUD_CONTROL_DEFAULT	0x8c63004c	/* HPF on, stock gain, 48 kHz */
+#define DMIC_AUD_CONTROL_DEFAULT	0x8c6300cc	/* E2100 vendor default (vts_s_lif.h) */
 #define DMIC_AUD_GAIN_MODE		0x8
 #define DMIC_AUD_GAIN_MODE_DEFAULT	0x1717
 #define DMIC_AUD_MAX_SCALE_GAIN		0x10
@@ -82,8 +82,8 @@
 #define CMU_MUX_DMIC_IF		0x1008	/* candidate (E2100 mux page; LK leaves 0) */
 #define CMU_MUX_SERIAL_LIF		0x100c
 #define CMU_DIV_DMIC_AUD		0x1804
-#define CMU_DIV_DMIC_IF		0x1814	/* dmic_if divider (E2200 map; LK leaves 1) */
-#define CMU_DIV_DMIC_IF_DIV2	0x1818	/* dmic_sync divider (LK leaves 0) */
+#define CMU_DIV_DMIC_IF		0x1810	/* E2100 cmucal-sfr map (LK leaves 1) */
+#define CMU_DIV_DMIC_IF_DIV2	0x1814	/* E2100 cmucal-sfr map (LK leaves 0) */
 #define CMU_DIV_DMIC_AUD_DIV2		0x1808
 #define CMU_DIV_DMIC_AUD_PAD		0x180c
 #define CMU_DIV_SERIAL_LIF		0x181c
@@ -107,6 +107,8 @@ struct vts_slif {
 	unsigned int fmt;
 	unsigned int mic;		/* index into slif_mic_map */
 	struct hrtimer unmute;
+	void __iomem *if0;
+	void __iomem *if1;
 	/* TEMP mic debug telemetry (remove when mic works) */
 	struct delayed_work tele;
 	int tele_count;
@@ -347,8 +349,10 @@ static void slif_tele_work(struct work_struct *work)
 		 slif->abox_dbg ? readl(slif->abox_dbg + 0xc6c) : 0xdead,
 		 slif->abox_dbg ? readl(slif->abox_dbg + 0x3100) : 0xdead,
 		 slif->abox_dbg ? readl(slif->abox_dbg + 0x3130) : 0xdead);
-	if (++slif->tele_count < 12)
-		schedule_delayed_work(&slif->tele, msecs_to_jiffies(100));
+	dev_info(slif->dev, "TELEPC%d sfr110=%08x\n",
+		 slif->tele_count, readl(slif->sfr + 0x110));
+	if (++slif->tele_count < 20)
+		schedule_delayed_work(&slif->tele, msecs_to_jiffies(250));
 }
 
 static void slif_enable(struct vts_slif *slif)
@@ -365,21 +369,60 @@ static void slif_enable(struct vts_slif *slif)
 	writel(0x38, slif->vts + VTS_SEL_DIV2_CLK);
 	dev_info(slif->dev, "enable: pads done\n");
 	{
-		u32 ctrl = readl(slif->vts + VTS_DMIC_CONTROL_IF);
+		/* DMIC_IF master enable (bit31) + SYS_SEL=4 (AUD0 combo)
+		 * live in the dmic_if0/if1 blocks (0x15570000/0x155d0000),
+		 * NOT the sys block. Vendor vts_set_dmicctrl() does this
+		 * at record start; without it decimators never produce. */
+		int k;
 
-		/* Vendor vts_set_dmicctrl() RMW at record start: SYS_SEL=4
-		 * (AUD0 combination: dmic_if 6.144M / dmic_sync 3.072M),
-		 * DPDM select (bit18=0), gain unchanged. LK leaves
-		 * SYS_SEL=0; decimators then produce no valid samples
-		 * and UAIF6 latches ERROR_OF_MIC. */
-		ctrl &= ~(7U << 12);
-		ctrl |= (4U << 12);
-		writel(ctrl, slif->vts + VTS_DMIC_CONTROL_IF);
-		dev_info(slif->dev, "enable: dmic_if ctrl=%08x\n", ctrl);
+		for (k = 0; k < 2; k++) {
+			void __iomem *ifb = k ? slif->if1 : slif->if0;
+			u32 v;
+
+			if (!ifb)
+				continue;
+			v = readl(ifb + 0x0);
+			writel(v | BIT(31), ifb + 0x0);
+			v = readl(ifb + VTS_DMIC_CONTROL_IF);
+			v &= ~(7U << 12);
+			v |= (4U << 12);
+			writel(v, ifb + VTS_DMIC_CONTROL_IF);
+			dev_info(slif->dev, "dmic_if%d primed en/ctrl=%08x\n",
+				 k, v);
+		}
 	}
 	slif_update(slif->vts + VTS_DMIC_IF_ENABLE, VTS_DMIC_IF_AUD_ALL,
 		    VTS_DMIC_IF_AUD_ALL);
 	dev_info(slif->dev, "enable: dmic_if on\n");
+	/* Ungate DMIC_AUD/DMIC_IF QCH clocks (LK leaves them expired;
+	 * vendor CAL enables these at stream start). Without them the
+	 * decimator blocks never clock (register reads hang). */
+	writel(0x3f0003, slif->cmu + 0x3064);	/* DMIC_AHB0_QCH_PCLK */
+	writel(0x3f0003, slif->cmu + 0x307c);	/* DMIC_AUD0_QCH_PCLK */
+	writel(0x3f0003, slif->cmu + 0x3088);	/* DMIC_IF0_QCH_PCLK */
+	writel(0x3, slif->cmu + 0x3000);		/* DMIC_AUD0_QCH_DMIC (dummy) */
+	writel(0x3, slif->cmu + 0x300c);		/* DMIC_IF0_QCH_DMIC (dummy) */
+	/* SERIAL_LIF path gates (E2100 cmucal-sfr map): RSTNSYNC +
+	 * IPCLKPORT HWACG gates forced manual-on, SERIAL_LIF QCHs on.
+	 * Without the CORE clock the LIF never emits frames. */
+	{
+		static const u32 lif_gates[] = { 0x2058, 0x2060, 0x207c,
+			0x2000, 0x2080, 0x2104, 0x21bc, 0x21e0 };
+		unsigned int gi;
+
+		for (gi = 0; gi < ARRAY_SIZE(lif_gates); gi++) {
+			u32 v = readl(slif->cmu + lif_gates[gi]);
+
+			/* LK leaves gates AUTO=0/MANUAL=0 with CG_VAL=1
+			 * readback, but HW request logic keeps them off.
+			 * Force MANUAL|CG_VAL like CAL ra_set_gate does. */
+			v |= BIT(20) | BIT(21);
+			writel(v, slif->cmu + lif_gates[gi]);
+		}
+	}
+	writel(0x3f0003, slif->cmu + 0x30d4);	/* SERIAL_LIF_QCH_PCLK */
+	writel(0x3, slif->cmu + 0x301c);		/* SERIAL_LIF_QCH_LIF (dummy) */
+	writel(0x3, slif->cmu + 0x3058);		/* SERIAL_LIF_QCH_HCLK (dummy) */
 	for (i = 0; i < DMIC_AUD_NUM; i++)
 		writel(DMIC_AUD_ENABLE_ON, slif->dmic[i] + DMIC_AUD_ENABLE);
 	dev_info(slif->dev, "enable: decimators enabled\n");
@@ -443,7 +486,7 @@ static struct snd_soc_dai_driver slif_dai = {
 	.capture = {
 		.stream_name = "Serial LIF Capture",
 		.channels_min = 2,
-		.channels_max = 2,
+		.channels_max = 4,
 		.rates = SNDRV_PCM_RATE_48000,
 		.formats = SNDRV_PCM_FMTBIT_S16_LE,
 	},
@@ -483,13 +526,25 @@ static int slif_probe(struct platform_device *pdev)
 	slif->vts = devm_platform_ioremap_resource_byname(pdev, "vts");
 	if (IS_ERR(slif->vts))
 		return PTR_ERR(slif->vts);
-	slif->cmu = devm_platform_ioremap_resource_byname(pdev, "cmu");
+	{
+		struct resource *res = platform_get_resource_byname(pdev,
+								    IORESOURCE_MEM,
+								    "cmu");
+
+		if (!res)
+			return -ENODEV;
+		/* QCH gate regs live at +0x3000.., beyond the DT reg size
+		 * (0x3000); map the full CMU_VTS block. */
+		slif->cmu = devm_ioremap(dev, res->start, 0x4000);
+	}
 	if (IS_ERR(slif->cmu))
 		return PTR_ERR(slif->cmu);
 
 	/* TEMP telemetry mappings (raw addresses, debug only) */
 	INIT_DELAYED_WORK(&slif->tele, slif_tele_work);
 	slif->dmic0_dbg = devm_ioremap(dev, 0x15350000, 0x400);
+	slif->if0 = devm_ioremap(dev, 0x15570000, 0x1000);
+	slif->if1 = devm_ioremap(dev, 0x155d0000, 0x1000);
 	slif->abox_dbg = devm_ioremap(dev, 0x18c50000, 0x8000);
 
 	slif->pinctrl = devm_pinctrl_get(dev);
