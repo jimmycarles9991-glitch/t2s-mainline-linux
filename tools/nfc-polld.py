@@ -10,10 +10,15 @@ No tag-content reading - see tools/nfc-read.py for that.
 Installed as /usr/local/bin/t2s-nfc-poll.py by pushroot; run by
 t2s-nfc.service (created in rootfs.sh.in).
 """
+import ctypes
+import glob
 import os
+import select
 import signal
 import socket
 import struct
+import subprocess
+import threading
 import sys
 import time
 
@@ -58,6 +63,109 @@ def attrs_of(d, off):
     return o
 
 
+
+URI_PREFIXES = [
+    "", "http://www.", "https://www.", "http://", "https://", "tel:", "+tel:",
+    "sms:", "sms:", "geo:", "geo:", "tel:", "mailto:", "mailto:", "ftp://",
+    "ftp://", "http://", "https://", "http://www.", "https://www.",
+    "http://", "https://", "urn:", "urn:", "urn:nfc:", "urn:nfc:wkt",
+    "urn:nfc:wkt:", "urn:nfc:ext:", "urn:nfc:ext:", "http://www.",
+    "https://www.", "http://", "https://", "tel:", "mailto:",
+]
+
+
+def parse_ndef(mem):
+    """Return ('text', str) or ('uri', url) or None from raw tag memory."""
+    i = 16  # NDEF TLV starts at page 4
+    if i + 2 > len(mem) or mem[i] != 0x03:
+        return None
+    ln = mem[i + 1]
+    i += 2
+    if ln == 0xFF:
+        ln = int.from_bytes(mem[i:i + 2], "big")
+        i += 2
+    rec = mem[i:i + ln]
+    if len(rec) < 4 or (rec[0] & 0x07) != 1:
+        return None
+    typelen = rec[1]
+    pos = 2
+    if rec[0] & 0x10:  # SR: short record, 1-byte payload length
+        plen = rec[pos]; pos += 1
+    else:
+        plen = int.from_bytes(rec[pos:pos + 4], "big"); pos += 4
+    idlen = 0
+    if rec[0] & 0x08:  # ID present: 1-byte id length after payload length
+        idlen = rec[pos]; pos += 1
+    typ = rec[pos:pos + typelen]; pos += typelen + idlen
+    payload = rec[pos:pos + plen]
+    if typ == b"T" and payload:
+        langlen = payload[0] & 0x3F
+        return ("text", payload[1 + langlen:].decode("utf-8", "replace"))
+    if typ == b"U" and payload:
+        code = payload[0]
+        prefix = URI_PREFIXES[code] if code < len(URI_PREFIXES) else ""
+        return ("uri", prefix + payload[1:].decode("utf-8", "replace"))
+    return None
+
+
+class Notifier:
+    """GNOME notifications via notify-send on the alarm user session.
+
+    The session bus rejects root, so notifications run as user
+    `alarm` via runuser. Link notifications use notify-send's
+    -A/--wait action support: a background thread blocks on the
+    action name and opens the URL with xdg-open when clicked.
+    """
+
+    def __init__(self):
+        self.ok = True
+
+    def pump(self):
+        pass
+
+    def open_url(self, url):
+        if not url.startswith(("http://", "https://", "tel:", "mailto:", "sms:")):
+            log(f"refusing to open non-web uri: {url!r}")
+            return
+        wl = glob.glob("/run/user/1000/wayland-*")
+        wl = os.path.basename(wl[0]) if wl else "wayland-1"
+        log(f"opening {url}")
+        subprocess.Popen(
+            ["runuser", "-u", "alarm", "--", "env",
+             "XDG_RUNTIME_DIR=/run/user/1000", f"WAYLAND_DISPLAY={wl}",
+             "xdg-open", url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def notify(self, summary, body, url=None):
+        argv = ["runuser", "-u", "alarm", "--", "env",
+                "XDG_RUNTIME_DIR=/run/user/1000",
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+                "notify-send", "-a", "t2s-nfc", "-t",
+                "60000" if url else "10000"]
+        if url:
+            argv += ["-A", "open=Open link", "-w"]
+        argv += [summary, body]
+        try:
+            if url:
+                proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+
+                def waiter():
+                    try:
+                        out = proc.communicate(timeout=120)[0]
+                    except Exception:
+                        return
+                    if out.strip() == "open":
+                        self.open_url(url)
+
+                threading.Thread(target=waiter, daemon=True).start()
+                log(f"notification sent (link, awaiting click): {summary!r}")
+            else:
+                subprocess.run(argv, timeout=10, check=True)
+                log(f"notification sent: {summary!r} body={body!r}")
+        except Exception as e:
+            log(f"notify failed: {e}")
+
 class NfcGenl:
     def __init__(self):
         self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16)
@@ -89,6 +197,66 @@ class NfcGenl:
         except OSError:
             return False
 
+    def read_tag(self, uid, tidx_hint):
+        """Activate target (T2T) and READ all pages -> raw memory bytes.
+
+        Discovery churns target indices every cycle, so look the UID
+        up fresh and retry connect until it sticks."""
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        fd = None
+        last_err = None
+        for attempt in range(20):
+            tidx = tidx_hint if attempt == 0 else None
+            if tidx is None:
+                cur = self.targets()
+                if uid not in cur:
+                    time.sleep(0.4)
+                    continue
+                tidx = cur[uid][3]
+            fd = libc.socket(39, 5, 0)  # AF_NFC, SOCK_SEQPACKET, SOCKPROTO_RAW
+            addr = struct.pack("=HxxIII", 39, 0, tidx, 2)  # NFC_PROTO_MIFARE
+            buf = ctypes.create_string_buffer(addr, len(addr))
+            if libc.connect(fd, buf, len(addr)) < 0:
+                last_err = ctypes.get_errno()
+                libc.close(fd)
+                fd = None
+                time.sleep(0.4)
+                continue
+            break
+        if fd is None:
+            raise OSError(f"connect errno={last_err}")
+
+        def xchg(cmd):
+            if libc.send(fd, bytes(cmd), len(cmd), 0) < 0:
+                return None
+            p = select.poll()
+            p.register(fd, select.POLLIN)
+            if not p.poll(2500):
+                return None
+            b = ctypes.create_string_buffer(1024)
+            n = libc.recv(fd, b, 1024, 0)
+            return b.raw[:n] if n >= 0 else None
+
+        time.sleep(0.2)
+        mem = b""
+        try:
+            for pg in range(0, 48, 4):
+                r = None
+                for _ in range(3):
+                    r = xchg([0x30, pg])
+                    if r is not None:
+                        break
+                    time.sleep(0.3)
+                if r is None:
+                    break
+                if len(r) == 17 and r[0] == 0:
+                    r = r[1:]
+                mem += r
+                time.sleep(0.15)
+        finally:
+            libc.close(fd)
+        return mem
+
     def targets(self):
         """GET_TARGET dump -> {uid_hex: (sens_res, sel_res, proto_mask)}"""
         out = {}
@@ -109,7 +277,8 @@ class NfcGenl:
                 if 4 in at:
                     out[uid or f"idx{at[4].hex()}"] = (
                         at.get(5, b"").hex(), at.get(6, b"").hex(),
-                        at.get(3, b"").hex())
+                        at.get(3, b"").hex(),
+                        struct.unpack("=I", at[4][:4])[0])
             if fl & 4 or tp == 3:
                 break
         return out
@@ -144,11 +313,13 @@ def main():
         log("device not powered after retries")
         return 1
     log("device up, starting poll")
+    notifier = Notifier()
     nfc.cmd(NFC_CMD_START_POLL, with_poll_mask=True)
 
     seen = {}
     last_check = 0.0
     while running:
+        notifier.pump()
         try:
             d = nfc.s.recv(8192)
         except socket.timeout:
@@ -167,6 +338,28 @@ def main():
                 if uid not in seen:
                     log(f"tag found uid={uid} sens_res={info[0]} "
                         f"sel_res={info[1]} proto_mask={info[2]}")
+                    # read NDEF content and notify (text or clickable link)
+                    try:
+                        # poll stays running: STOP_POLL would clear the
+                        # target list and connect() would fail EINVAL
+                        mem = nfc.read_tag(uid, info[3])
+                        log(f"read {len(mem)} bytes: {mem[:48].hex(' ')}")
+                        parsed = parse_ndef(mem)
+                        if parsed and parsed[0] == "text":
+                            notifier.notify("NFC tag", parsed[1])
+                        elif parsed and parsed[0] == "uri":
+                            notifier.notify("NFC link", parsed[1], url=parsed[1])
+                        elif parsed:
+                            notifier.notify("NFC tag", str(parsed[1]))
+                        else:
+                            notifier.notify("NFC tag", f"uid={uid} (no NDEF text/URI)")
+                    except Exception as e:
+                        log(f"tag read failed for {uid}: {e}")
+                    finally:
+                        nfc.cmd(NFC_CMD_STOP_POLL)
+                        time.sleep(0.3)
+                        nfc.cmd(NFC_CMD_START_POLL, with_poll_mask=True)
+                        seen[uid] = info
             for uid in seen:
                 if uid not in cur:
                     log(f"tag lost uid={uid}")
