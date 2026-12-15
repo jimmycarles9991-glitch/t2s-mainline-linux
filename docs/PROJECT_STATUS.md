@@ -760,6 +760,25 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
     div 0x180c, RSTNSYNC 0x20c4, QCH 0x302c) for a future CAL-client
     implementation. Fingerprint SPI parked; stage-1a (events/power
     driver, LDO24) retained and harmless.
+  - Bisect update 5 (2026-12-15, session resume): full CMU_PERIC0
+    clock chain forced from a probe module, all readback-verified:
+    QCH manual-on (CMU 0x3010, USI02_USI 0x302c, USI02_I2C 0x3028,
+    SYSREG 0x3064, expire=0x3FF), RSTNSYNC gates manual (BUSP
+    0x20b4, USI02_USI 0x20c4, SYSREG 0x20e4, TOP0 IPCLK_9 0x2044,
+    PCLK_9 0x2074), CMU_BUS0 LHS_AXI_P_PERIC0 QCH 0x3030 forced,
+    USI02 mux sel=0 (OSC_PERIC0 direct, bypassing CMU_TOP IP0),
+    div=/1. sysreg_peri+0x14 (USI2 SW_CONF) writel STILL hangs
+    the SoC at fabric level (isolated kthread on CPU0 also locks
+    the system). TZASC fail-info SMC query from EL1 works
+    (CHECK_CH_NUM ret=0, GET ret=0x1EED; baseline intr_stat has
+    no STAT bit) - no SMC exists to program TZASC regions or
+    enable secure clocks (only fail-info queries; SMC_CMD_SMU
+    is FMP-only). Conclusion: USI2/sysreg slice is TZASC-guarded
+    (TZ owns the fingerprint SPI on stock, CONFIG_FINGERPRINT_
+    SECURE=y disables qbtspi in the AP kernel entirely), and
+    matching runs in a TZ trustlet regardless. Fingerprint
+    parked PERMANENTLY at stage-1a (power/event ioctls work);
+    no further AP-side attempts justified.
 
 ### NFC session 2026-12-15 (working: tag detection end-to-end)
 
