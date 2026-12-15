@@ -740,3 +740,13 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
     Ungating needs a Samsung CAL SMC client or TRM register map
     (neither available in tree). Stage-1a driver retained; SPI2
     stays disabled in DT.
+  - Bisect update 3: CMU_PERIC0 @0x10400000 confirmed via cmucal-sfr.c
+    (E2100 map). USI02 path reads: mux 0x100c=1, div 0x180c=0,
+    RSTNSYNC gate 0x20c4, QCH 0x302c=0x3f0002 (expired). Writes to
+    QCH/RSTNSYNC gates succeed (readback holds 0x3f0003/0x300000)
+    but USI_CON still hangs. CMU_TOP IP0 mux sel=2 (PLL_SHARED2_D2,
+    likely dead parent) vs OSC parent available. **Write to
+    sysreg_peri+0x14 (USI2 SW_CONF) hangs the SoC** (gated sub-block;
+    +0x24 hsi2c8 works). SW_CONF regs are write-only (reads hang).
+    Further progress needs CAL-clock programming (cmucal-vclk tables
+    are in-tree at drivers/soc/samsung/cal-if/exynos2100/) or TRM.
