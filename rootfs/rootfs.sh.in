@@ -201,6 +201,21 @@ ExecStart=/bin/sh -c "insmod /usr/local/lib/exynos2100_abox_rproc.ko 2>/dev/null
 WantedBy=multi-user.target
 AU
 ln -sf ../t2s-audio.service $R/etc/systemd/system/multi-user.target.wants/t2s-audio.service
+cat > $R/etc/systemd/system/t2s-nfc.service <<'NF'
+[Unit]
+Description=T2S NFC tag poll daemon (PN547 DEV_UP + discovery logging)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/t2s-nfc-poll.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+NF
+ln -sf ../t2s-nfc.service $R/etc/systemd/system/multi-user.target.wants/t2s-nfc.service
 mkdir -p $R/etc/sysctl.d
 printf 'vm.swappiness=100\nvm.page-cluster=0\n' > $R/etc/sysctl.d/99-t2s-perf.conf
 touch /go
