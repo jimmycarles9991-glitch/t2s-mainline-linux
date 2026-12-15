@@ -1,0 +1,13 @@
+diff --git a/drivers/soc/samsung/exynos-s2mpu.c b/drivers/soc/samsung/exynos-s2mpu.c
+index e333adf49..e9f829e3f 100644
+--- a/drivers/soc/samsung/exynos-s2mpu.c
++++ b/drivers/soc/samsung/exynos-s2mpu.c
+@@ -272,6 +319,8 @@ static irqreturn_t t2s_clk_req_thread(int irq, void *data)
+ 	int level = gpiod_get_value(t2s_clk_req_desc);
+ 
+ 	regmap_update_bits(t2s_pmu_map, 0xa0c, 1, level ? 0 : 1);
++	pr_info_ratelimited("t2s-s2mpu: clk_req=%d CLKOUT1 %s\n",
++			    level, level ? "on" : "off");
+ 	return IRQ_HANDLED;
+ }
+ 

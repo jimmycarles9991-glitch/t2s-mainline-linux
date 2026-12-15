@@ -1,0 +1,43 @@
+diff --git a/include/net/nfc/nci_core.h b/include/net/nfc/nci_core.h
+index 664d5058e..eb38f80b4 100644
+--- a/include/net/nfc/nci_core.h
++++ b/include/net/nfc/nci_core.h
+@@ -31,6 +31,7 @@ enum nci_flag {
+ 	NCI_DATA_EXCHANGE,
+ 	NCI_DATA_EXCHANGE_TO,
+ 	NCI_UNREG,
++	NCI_RESET_NTF_WAIT,
+ };
+ 
+ /* NCI device states */
+diff --git a/net/nfc/nci/core.c b/net/nfc/nci/core.c
+index 73e3a9647..f2048464a 100644
+--- a/net/nfc/nci/core.c
++++ b/net/nfc/nci/core.c
+@@ -164,6 +164,11 @@ static void nci_reset_req(struct nci_dev *ndev, const void *opt)
+ 	struct nci_core_reset_cmd cmd;
+ 
+ 	cmd.reset_type = NCI_RESET_TYPE_RESET_CONFIG;
++	/* t2s: PN547 sends a second (spontaneous) CORE_RESET_NTF;
++	 * only the first NTF may complete the reset request, or
++	 * the INIT request completes early and every following
++	 * completion shifts by one (intermittent -ETIMEDOUT). */
++	set_bit(NCI_RESET_NTF_WAIT, &ndev->flags);
+ 	nci_send_cmd(ndev, NCI_OP_CORE_RESET_CMD, 1, &cmd);
+ }
+ 
+diff --git a/net/nfc/nci/ntf.c b/net/nfc/nci/ntf.c
+index f5c9a8ab7..05843c620 100644
+--- a/net/nfc/nci/ntf.c
++++ b/net/nfc/nci/ntf.c
+@@ -46,7 +46,9 @@ static int nci_core_reset_ntf_packet(struct nci_dev *ndev,
+ 	ndev->manufact_specific_info =
+ 		__le32_to_cpu(ntf->manufact_specific_info);
+ 
+-	nci_req_complete(ndev, NCI_STATUS_OK);
++	/* t2s: ignore duplicate reset NTFs (see nci_reset_req). */
++	if (test_and_clear_bit(NCI_RESET_NTF_WAIT, &ndev->flags))
++		nci_req_complete(ndev, NCI_STATUS_OK);
+ 
+ 	return 0;
+ }

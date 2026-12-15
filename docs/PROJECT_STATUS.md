@@ -760,3 +760,48 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
     div 0x180c, RSTNSYNC 0x20c4, QCH 0x302c) for a future CAL-client
     implementation. Fingerprint SPI parked; stage-1a (events/power
     driver, LDO24) retained and harmless.
+
+### NFC session 2026-12-15 (working: tag detection end-to-end)
+
+PN547 (SN110U) on hsi2c@105b0000 via mainline nxp-nci-i2c now fully
+works: CORE_RESET/INIT, stock RF config blocks, RF_DISCOVER_MAP,
+START_POLL -> targets found (verified ISO14443A, 7-byte UID).
+Patch series (apply after 0100, glob order):
+- 0300 nxp-nci i2c: VEN delay 300ms (PN547 cold boot >200ms) +
+  header-read retries in fw/nci read paths. Also fixes the probe
+  "-121" red herring: that was a synthetic COLD-mode IRQ return
+  (-EREMOTEIO) in the IRQ thread poisoning hard_fault forever;
+  COLD now returns -ENXIO (ignored) and set_mode(NCI/FW) clears
+  hard_fault.
+- 0301 nxp-nci core post_setup: register FW_CFG rsp handler in
+  prop_ops (was core_ops, never dispatched); append stock
+  libnfc-nxp_RF.conf BLK_21 (A00A SYSTEM_CLOCK_CFG + A088);
+  A044/A062 via raw frames (nci_set_config truncates u16 id).
+  NOTE: runtime SET_CONFIG of A003/A004/A020/A026 (clock/DPLL)
+  is REJECTED (status 0x5) on SN110U and FW_CFG 0xF28
+  clk_type=1 is rejected (-EPROTO) - clock config is
+  factory/EEPROM only (Samsung HAL writes A020/A026 only
+  during fw-download-time apply). Removed from post_setup.
+- 0302 nci core: PN547 sends TWO CORE_RESET_NTFs; second one
+  completed the INIT request early and shifted every following
+  completion by one (intermittent DEV_UP -ETIMEDOUT). Guard:
+  NCI_RESET_NTF_WAIT flag set in nci_reset_req, handler
+  completes only on first NTF.
+- 0303 s2mpu: ratelimited clk_req transition logging.
+DT fixes (m43 DTS):
+- nfc-clk-req-gpios third cell was IRQ_TYPE_EDGE_BOTH; the cell
+  is GPIO flags, bit0 set ACTIVE_LOW -> clk_req inverted
+  (clock off exactly when chip requests it). Now
+  GPIO_ACTIVE_HIGH.
+- gpa4-1 had NO pinmux group (GPIO UNCLAIMED): added stock
+  nfc_clk_req group (function 2 = EINT, pud pull-down) under
+  pinctrl_cmgpeint (14ec0000; gpa4 does NOT live in peric0
+  pinctrl) and referenced it from pn544 node. Without this
+  the RF PLL never locked (NTF 0x121 every discovery cycle).
+- CMU_VTS reg size 0x3000 -> 0x4000 (pending mic-session sync).
+Clock facts: OSC_NFC = PMU CLKOUT1 (PMU+0xA0C, SEL=TCXO=0,
+ENABLE bit0 active-low=0=on), gated by clk_req in
+exynos-s2mpu (stock pn547_wake_irq_handler logic). RESET_NTF
+config_status=0x1 appears normal for this FW. Verification:
+DEV_UP/DOWN cycles clean (0 request timeouts), START_POLL ->
+GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.

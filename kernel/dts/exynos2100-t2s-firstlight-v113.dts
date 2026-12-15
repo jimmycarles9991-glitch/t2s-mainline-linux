@@ -1171,6 +1171,13 @@ reserved-memory {
 			#gpio-cells = <2>;
 		};
 
+		/* stock nfc_clk_req: EINT function 2, pull-down */
+		nfc_clk_req: nfc-clk-req {
+			samsung,pins = "gpa4-1";
+			samsung,pin-function = <2>;
+			samsung,pin-pud = <1>;
+		};
+
 
 tsp_attn_irq: tsp-attn-irq {
                         samsung,pins = "gpa1-0";
@@ -1794,7 +1801,7 @@ tsp_attn_irq: tsp-attn-irq {
 				vcc-supply = <&nfc_pvdd>;
 				enable-gpios = <&gpg0 1 GPIO_ACTIVE_HIGH>;
 				firmware-gpios = <&gpp13 1 GPIO_ACTIVE_HIGH>;
-				pinctrl-0 = <&nfc_en &nfc_irq &nfc_firm>;
+				pinctrl-0 = <&nfc_en &nfc_irq &nfc_firm &nfc_clk_req>;
 				pinctrl-names = "default";
 			};
 		};
@@ -2381,7 +2388,7 @@ vts_slif: vts-slif@15340000 {
 	      <0x0 0x15360000 0x0 0x20>,
 	      <0x0 0x15370000 0x0 0x20>,
 	      <0x0 0x15511000 0x0 0x20>,
-	      <0x0 0x15500000 0x0 0x3000>;
+	      <0x0 0x15500000 0x0 0x4000>;
 	reg-names = "sfr", "dmic0", "dmic1", "dmic2", "vts", "cmu";
 	pinctrl-names = "default", "idle";
 	pinctrl-0 = <&dmic_default &dmic1_default>;
@@ -2494,7 +2501,8 @@ qbt2000: qbt2000 {
 / {
 	s2mpu-subsys {
 		samsung,pmu-syscon = <&pmu_system_controller>;
-		nfc-clk-req-gpios = <&gpa4 1 IRQ_TYPE_EDGE_BOTH>;
+		/* 3rd cell = GPIO flags (not IRQ type! EDGE_BOTH set ACTIVE_LOW bit) */
+		nfc-clk-req-gpios = <&gpa4 1 GPIO_ACTIVE_HIGH>;
 		t2s,open-subsys = "PCIE_GEN2";
 		/* v111: AUD subsystem windows for the ABOX DSP (see exynos-s2mpu.c).
 		 * SFRs, SRAM, timer, sysmmu, mailbox_apm, rmem, slog. */

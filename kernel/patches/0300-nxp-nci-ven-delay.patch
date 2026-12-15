@@ -1,0 +1,76 @@
+diff --git a/drivers/nfc/nxp-nci/i2c.c b/drivers/nfc/nxp-nci/i2c.c
+index e4df53460..3c8a17728 100644
+--- a/drivers/nfc/nxp-nci/i2c.c
++++ b/drivers/nfc/nxp-nci/i2c.c
+@@ -63,7 +63,14 @@ static int nxp_nci_i2c_set_mode(void *phy_id,
+ 	}
+ 	gpiod_set_value_cansleep(phy->gpiod_fw, (mode == NXP_NCI_MODE_FW) ? 1 : 0);
+ 	gpiod_set_value_cansleep(phy->gpiod_en, (mode != NXP_NCI_MODE_COLD) ? 1 : 0);
+-	usleep_range(10000, 15000);
++	/* t2s: fresh power-on must retry - a COLD-mode spurious IRQ
++	 * used to poison hard_fault forever (see irq handler). */
++	if (mode != NXP_NCI_MODE_COLD)
++		phy->hard_fault = 0;
++	if (mode != NXP_NCI_MODE_COLD)
++		msleep(300); /* PN547 cold boot after VEN high needs >200ms */
++	pr_info("t2s-nfc: set_mode mode=%d en=%d fw=%d\n", mode,
++		gpiod_get_value(phy->gpiod_en), gpiod_get_value(phy->gpiod_fw));
+ 
+ 	if (mode == NXP_NCI_MODE_COLD) {
+ 		phy->hard_fault = 0;
+@@ -120,7 +127,20 @@ static int nxp_nci_i2c_fw_read(struct nxp_nci_i2c_phy *phy,
+ 	__be16 header;
+ 	int r;
+ 
+-	r = i2c_master_recv(client, (u8 *) &header, NXP_NCI_FW_HDR_LEN);
++	{
++		int tries = 0;
++
++		do {
++			r = i2c_master_recv(client, (u8 *) &header,
++					    NXP_NCI_FW_HDR_LEN);
++			if (r == NXP_NCI_FW_HDR_LEN)
++				break;
++			if (r == -EREMOTEIO && tries++ < 10)
++				usleep_range(20000, 21000);
++			else
++				break;
++		} while (true);
++	}
+ 	if (r < 0) {
+ 		goto fw_read_exit;
+ 	} else if (r != NXP_NCI_FW_HDR_LEN) {
+@@ -166,7 +186,20 @@ static int nxp_nci_i2c_nci_read(struct nxp_nci_i2c_phy *phy,
+ 	struct i2c_client *client = phy->i2c_dev;
+ 	int r;
+ 
+-	r = i2c_master_recv(client, (u8 *) &header, NCI_CTRL_HDR_SIZE);
++	{
++		int tries = 0;
++
++		do {
++			r = i2c_master_recv(client, (u8 *) &header,
++					    NCI_CTRL_HDR_SIZE);
++			if (r == NCI_CTRL_HDR_SIZE)
++				break;
++			if (r == -EREMOTEIO && tries++ < 10)
++				usleep_range(20000, 21000);
++			else
++				break;
++		} while (true);
++	}
+ 	if (r < 0) {
+ 		goto nci_read_exit;
+ 	} else if (r != NCI_CTRL_HDR_SIZE) {
+@@ -240,7 +273,10 @@ static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
+ 		r = nxp_nci_i2c_fw_read(phy, &skb);
+ 		break;
+ 	case NXP_NCI_MODE_COLD:
+-		r = -EREMOTEIO;
++		/* t2s: spurious edge while powered off (fires right
++		 * after request_irq in probe). Not a chip fault:
++		 * -ENXIO path ignores it instead of setting hard_fault. */
++		r = -ENXIO;
+ 		break;
+ 	}
+ 

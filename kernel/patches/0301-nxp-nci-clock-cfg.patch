@@ -1,0 +1,101 @@
+diff --git a/drivers/nfc/nxp-nci/core.c b/drivers/nfc/nxp-nci/core.c
+index c3e3def47..46641894f 100644
+--- a/drivers/nfc/nxp-nci/core.c
++++ b/drivers/nfc/nxp-nci/core.c
+@@ -130,6 +130,9 @@ static const struct nci_driver_ops nxp_nci_core_ops[] = {
+ 		.opcode = NXP_NCI_RF_TXLDO_ERROR_NTF,
+ 		.ntf = nxp_nci_rf_txldo_error_ntf,
+ 	},
++};
++
++static const struct nci_driver_ops nxp_nci_prop_ops[] = {
+ 	{
+ 		.opcode = nci_opcode_pack(NCI_GID_PROPRIETARY, 0x28),
+ 		.rsp = nxp_nci_t2s_prop_rsp,
+@@ -367,6 +370,9 @@ static const u8 t2s_rf_data[] = {
+ 	0x06, 0x80, 0x82, 0x49, 0x80, 0x00, 0x00, 0x04, 0xa0, 0x0d, 0x06, 0x4f, 0x49, 0xcc, 0x05, 0x25,
+ 	0x00, 0xa0, 0x0d, 0x06, 0x42, 0x40, 0x3a, 0x77, 0x33, 0x3a, 0xa0, 0x0d, 0x06, 0x42, 0x43, 0x24,
+ 	0x24, 0x4d, 0xed, 0xa0, 0x0d, 0x06, 0x51, 0x40, 0x1f, 0x77, 0x33, 0x3a,
++	/* BLK_21: A00A SYSTEM_CLOCK_CFG=0x35, A088 eSE COLD_RESET */
++	0x02, 0xa0, 0x0a, 0x01, 0x35,
++	0xa0, 0x88, 0x03, 0x31, 0x2c, 0x01,
+ };
+ static const struct { u16 off; u16 len; } t2s_rf_blocks[] = {
+ 	{ 0, 219 },
+@@ -389,6 +395,7 @@ static const struct { u16 off; u16 len; } t2s_rf_blocks[] = {
+ 	{ 3517, 46 },
+ 	{ 3563, 28 },
+ 	{ 3591, 37 },
++	{ 3628, 11 },
+ };
+ 
+ static int nxp_nci_t2s_post_setup(struct nci_dev *ndev)
+@@ -401,21 +408,16 @@ static int nxp_nci_t2s_post_setup(struct nci_dev *ndev)
+ 			le32_to_cpu(ndev->manufact_specific_info));
+ 		return 0;
+ 	}
+-	/* Samsung FW_CFG: tell the chip its external clock setup
+-	 * (clk_type=1 external, clk_speed=0xff auto, clk_req enabled),
+-	 * as s3fwrn5 does before rfreg config. Without it the SN110U
+-	 * RF PLL never locks (NTF 0x121 every discovery cycle). */
+-	{
+-		static const u8 fw_cfg[3] = { 0x00, 0xff, 0xff };
+-		int r = nci_prop_cmd(ndev, 0x28, sizeof(fw_cfg), fw_cfg);
+-
+-		dev_info(&ndev->nfc_dev->dev, "t2s fw_cfg rc=%d\n", r);
+-	}
+ 	/* Activate proprietary extension (NXP_ACT_PROP_EXTN). */
+ 	rc = nci_send_cmd(ndev, nci_opcode_pack(0xf, 0x02), 0, NULL);
+ 	if (rc)
+ 		dev_warn(&ndev->nfc_dev->dev, "t2s act prop extn rc=%d\n", rc);
+ 	msleep(50);
++	/* Clock: factory-configured in chip NVM (PLL@26MHz from AP
++	 * CLKOUT1 TCXO, gated by clk_req in exynos-s2mpu). Runtime
++	 * SET_CONFIG of A003/A004/A020/A026 is REJECTED (status 0x5)
++	 * on SN110U - those params are fw-download-time only in the
++	 * Samsung HAL. */
+ 	for (i = 0; i < ARRAY_SIZE(t2s_rf_blocks); i++) {
+ 
+ 		rc = nci_send_cmd(ndev, NCI_OP_CORE_SET_CONFIG_CMD,
+@@ -425,16 +427,23 @@ static int nxp_nci_t2s_post_setup(struct nci_dev *ndev)
+ 			dev_warn(&ndev->nfc_dev->dev, "t2s rf blk %u rc=%d\n", i, rc);
+ 		msleep(50);
+ 	}
+-	/* NXP_NFC_PROFILE_EXTN (A044=00) + CORE_RF_FIELD (A062=01). */
+-	u8 v = 0x00;
++	/* NXP_NFC_PROFILE_EXTN (A044=00) + CORE_RF_FIELD (A062=01):
++	 * raw frames - nci_set_config() truncates the u16 id to u8. */
++	{
++		static const u8 prof_extn[] = { 0x01, 0xa0, 0x44, 0x01, 0x00 };
++		static const u8 rf_field[] = { 0x01, 0xa0, 0x62, 0x01, 0x01 };
+ 
+-	rc = nci_set_config(ndev, 0xa044, 1, &v);
+-	if (rc)
+-		dev_warn(&ndev->nfc_dev->dev, "t2s profile extn rc=%d\n", rc);
+-	v = 0x01;
+-	rc = nci_set_config(ndev, 0xa062, 1, &v);
+-	if (rc)
+-		dev_warn(&ndev->nfc_dev->dev, "t2s core rf field rc=%d\n", rc);
++		rc = nci_send_cmd(ndev, NCI_OP_CORE_SET_CONFIG_CMD,
++				  sizeof(prof_extn), prof_extn);
++		if (rc)
++			dev_warn(&ndev->nfc_dev->dev, "t2s profile extn rc=%d\n", rc);
++		msleep(50);
++		rc = nci_send_cmd(ndev, NCI_OP_CORE_SET_CONFIG_CMD,
++				  sizeof(rf_field), rf_field);
++		if (rc)
++			dev_warn(&ndev->nfc_dev->dev, "t2s core rf field rc=%d\n", rc);
++		msleep(50);
++	}
+ 	dev_info(&ndev->nfc_dev->dev, "t2s rf config blocks sent\n");
+ 	return 0;
+ }
+@@ -445,6 +454,8 @@ static const struct nci_ops nxp_nci_ops = {
+ 	.send = nxp_nci_send,
+ 	.fw_download = nxp_nci_fw_download,
+ 	.post_setup = nxp_nci_t2s_post_setup,
++	.prop_ops = nxp_nci_prop_ops,
++	.n_prop_ops = ARRAY_SIZE(nxp_nci_prop_ops),
+ 	.core_ops = nxp_nci_core_ops,
+ 	.n_core_ops = ARRAY_SIZE(nxp_nci_core_ops),
+ };
