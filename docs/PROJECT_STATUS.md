@@ -946,3 +946,43 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     genuine exynos2100 startup.tzar (stock ramdisk/tzsw only;
     not in public kernel trees) or replicate tzdaemon's full
     stock env (system user, taadaemon/conscrypt, logd).
+  - Bisect update 11 (2026-12-15): EL3 log oracle online
+    (CONFIG_TZ_BOOT_LOG + CONFIG_TZLOG=y/POLLING; SW_BOOT>/SW>
+    lines in dmesg). Root cause of file-TA SECURITY pinpointed:
+    root_task get_tapp_status() -> "Can not open Driver [2]:
+    ENOENT" -> [ACSD] ta_status_valid fails -> verify_ta_image
+    fails -> deploy fails 0xffff000f. Drivers register at EL3
+    when the startup container is uploaded; in our env it never
+    is (tzdaemon agent invoke long-polls forever; container file
+    /vendor/tee/startup.tzar absent in stock dumps too; stock
+    kernel has no deploy_tzar code/blobs either). Container
+    format (from tzdaemon loader validation + public RE):
+    header {u32 total_size, u32 magic=0xc8cd7a59, ...} then
+    entries {i32 name_len, i32 data_len, name, data} (data may
+    be LZ4-custom-framed); entries are SWd libs + root_task +
+    resident TAs (S10 list documented by astarasikov). Kernel
+    version SMC patch (pass 5.4.242) and EL3 RTC push via
+    ree_time (EL3 RTC resets to 2017/2020 at boot; certs valid
+    2022-2042) both tested: no effect on the gate. Next: obtain
+    genuine exynos2100 startup.tzar (stock ramdisk/tzsw only;
+    not in public kernel trees) or replicate tzdaemon's full
+    stock env (system user, taadaemon/conscrypt, logd).
+  - Bisect update 12 (2026-12-15): genuine exynos2100 startup
+    container obtained from stock firmware BL tar (tzar.img,
+    LZ4 custom framing; decompressed 6159648B, magic
+    0x4154a57f, 44 entries parse cleanly to EOF). Upload paths
+    all panic EL3 userboot (tzinitd.c:52): userspace userboot
+    socket (any cred stamp), kernel deploy built-in (too
+    early), kernel deploy as module ("deploy method mismatch:
+    SYSCONF_NWD_TZDEV_DEPLOY_TZAR active!"), tzdaemon loader
+    (skips: EL3 sysconf EARLY_SWD_INIT bit set; forcing it via
+    sysconf patch makes loader upload -> same panic). Kernel
+    cred presented as tzdaemon hash (stamp mode3, now default)
+    fixed attach-time panics (healthy boots restored). EL3
+    boot log shows verified_boot_state=2, device_locked=0,
+    warranty_bit=1: file-TA/driver loading is likely gated on
+    verified boot (orange/unlocked refused), consistent with
+    stock tzts_daemon also failing here. Parked: TEEC client
+    path complete for resident TAs; file-TA loading blocked at
+    EL3 ACSD Driver[2]. Phone healthy on b87d5f95 (deploy off,
+    mode3 default, TZLOG on, tzdaemon insmod delayed 20s).

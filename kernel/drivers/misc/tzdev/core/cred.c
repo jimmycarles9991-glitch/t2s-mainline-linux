@@ -44,7 +44,7 @@ static const uint8_t kernel_client_hash[CRED_HASH_SIZE] = {
 };
 
 /* T2S: 0=real creds, 1=stamp HAL hash+uid/gid, 2=stamp HAL hash only */
-static int tzdev_stamp_mode = 1;
+static int tzdev_stamp_mode = 3;
 module_param(tzdev_stamp_mode, int, 0644);
 MODULE_PARM_DESC(tzdev_stamp_mode, "cred stamp mode: 0=off 1=HAL hash+uid 2=HAL hash only 3=tzdaemon hash");
 
@@ -200,6 +200,23 @@ unlock:
 
 static int tz_format_cred_kernel(struct tz_cred *cred)
 {
+	if (tzdev_stamp_mode == 3) {
+		/* Present tzdaemon identity so EL3 userboot accepts
+		 * kernel deploy container upload (kernel cred type is
+		 * rejected with "credentials not supported" -> panic). */
+		static const uint8_t tzdaemon_hash_k[SHA256_DIGEST_SIZE] = {
+			0x96, 0x12, 0xf7, 0xb7, 0xfa, 0xda, 0xb3, 0x49,
+			0x8e, 0xa0, 0xba, 0x38, 0x7e, 0x19, 0xac, 0x46,
+			0xa9, 0x9d, 0x51, 0x04, 0xc9, 0xf3, 0x92, 0x56,
+			0x3f, 0xce, 0x66, 0x7b, 0x5c, 0x49, 0xbb, 0x0c,
+		};
+		cred->type = TZ_CRED_HASH;
+		cred->pid = current->tgid;
+		cred->uid = __kuid_val(current_uid());
+		cred->gid = __kgid_val(current_gid());
+		memcpy(&cred->hash, tzdaemon_hash_k, sizeof(cred->hash));
+		return 0;
+	}
 	cred->type = TZ_CRED_KERNEL;
 	cred->pid = current->real_parent->pid;
 	cred->uid = __kuid_val(current_uid());

@@ -239,7 +239,7 @@ Wants=t2s-propserv.service
 
 [Service]
 Type=simple
-ExecStartPre=/bin/sh -c "insmod /usr/local/lib/tzdev.ko 2>/dev/null || true; mkdir -p /system/bin /dev/socket /mnt/vendor/efs/tee/srt /data/vendor/tee/log /data/vendor/tee/srt; ln -sf /opt/tee-runtime/bin/linker64 /system/bin/linker64; ln -sf /opt/tee-runtime/tee /vendor/tee 2>/dev/null || true; true"
+ExecStartPre=/bin/sh -c "sleep 20; insmod /usr/local/lib/tzdev.ko 2>/dev/null || true; mkdir -p /system/bin /dev/socket /mnt/vendor/efs/tee/srt /data/vendor/tee/log /data/vendor/tee/srt; ln -sf /opt/tee-runtime/bin/linker64 /system/bin/linker64; ln -sf /opt/tee-runtime/tee /vendor/tee 2>/dev/null || true; true"
 ExecStart=/bin/sh -c "exec env LD_LIBRARY_PATH=/opt/tee-runtime/lib64 /opt/tee-runtime/bin/tzdaemon"
 Restart=on-failure
 RestartSec=5

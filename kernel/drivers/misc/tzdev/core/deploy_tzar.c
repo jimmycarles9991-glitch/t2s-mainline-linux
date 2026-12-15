@@ -85,6 +85,7 @@ static __ref int tz_deploy_handler(void *arg)
 		goto out_tzar;
 	}
 
+	memset(&command, 0, sizeof(command));
 	command.base.cmd = CMD_USERBOOT_UPLOAD_CONTAINER;
 	command.buf_desc.id = ret;
 	command.buf_desc.size = size;
