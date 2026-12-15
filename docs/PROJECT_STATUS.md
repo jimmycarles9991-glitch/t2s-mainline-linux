@@ -731,3 +731,12 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
     register map is CAL-firmware-owned, not in any available source
     (E990 LKML series maps do not transfer). SPI parked until the
     USI02 gate/mux/div identification is solved from TRM/dumps.
+  - Bisect update 2: wrapper-only build also hangs -> definitive:
+    USI2 ipclk gated at mainline boot (direct USI_CON read hangs).
+    Candidate base 0x10400000 (E8895/E990 pattern) gate-page reads
+    all return 0x200000 uniformly (bus-default, not real gates);
+    mux/div page reads hang. E2100 PERIC0 mux/div are CAL-firmware
+    internal (HWACG table has only UMUX_BUS + per-USI QCH gates).
+    Ungating needs a Samsung CAL SMC client or TRM register map
+    (neither available in tree). Stage-1a driver retained; SPI2
+    stays disabled in DT.
