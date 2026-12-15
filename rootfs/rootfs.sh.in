@@ -216,6 +216,38 @@ RestartSec=5
 WantedBy=multi-user.target
 NF
 ln -sf ../t2s-nfc.service $R/etc/systemd/system/multi-user.target.wants/t2s-nfc.service
+cat > $R/etc/systemd/system/t2s-propserv.service <<'PS'
+[Unit]
+Description=T2S minimal Android property service (for Bionic tzdaemon)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/t2s-propserv.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+PS
+ln -sf ../t2s-propserv.service $R/etc/systemd/system/multi-user.target.wants/t2s-propserv.service
+cat > $R/etc/systemd/system/t2s-tzdaemon.service <<'TZ'
+[Unit]
+Description=T2S TEEGris tzdaemon (fingerprint trustlet host)
+After=local-fs.target t2s-propserv.service
+Wants=t2s-propserv.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c "insmod /usr/local/lib/tzdev.ko 2>/dev/null || true; mkdir -p /system/bin /dev/socket /mnt/vendor/efs/tee/srt /data/vendor/tee/log /data/vendor/tee/srt; ln -sf /opt/tee-runtime/bin/linker64 /system/bin/linker64; ln -sf /opt/tee-runtime/tee /vendor/tee 2>/dev/null || true; true"
+ExecStart=/bin/sh -c "exec env LD_LIBRARY_PATH=/opt/tee-runtime/lib64 /opt/tee-runtime/bin/tzdaemon"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+TZ
+ln -sf ../t2s-tzdaemon.service $R/etc/systemd/system/multi-user.target.wants/t2s-tzdaemon.service
 mkdir -p $R/etc/sysctl.d
 printf 'vm.swappiness=100\nvm.page-cluster=0\n' > $R/etc/sysctl.d/99-t2s-perf.conf
 touch /go

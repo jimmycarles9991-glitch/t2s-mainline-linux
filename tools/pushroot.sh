@@ -52,6 +52,11 @@ for i in $(seq 1 300); do
       sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/nfc-polld.py" root@10.21.0.2:/usr/local/bin/t2s-nfc-poll.py 2>/dev/null
       sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'chmod +x /usr/local/bin/t2s-nfc-poll.py; systemctl restart t2s-nfc.service 2>/dev/null; echo nfc poll daemon installed' 2>/dev/null
     fi
+    if [ -f "$(dirname "$0")/tee-runtime.tgz" ]; then
+      echo "[push] installing tee runtime + tzdaemon..."
+      sshpass -p root scp -o StrictHostKeyChecking=accept-new "$(dirname "$0")/tee-runtime.tgz" "$(dirname "$0")/t2s-propserv.py" "$(dirname "$0")/tzdev.ko" root@10.21.0.2:/tmp/ 2>/dev/null
+      sshpass -p root ssh -o StrictHostKeyChecking=accept-new root@10.21.0.2 'mkdir -p /opt /usr/local/lib /usr/local/bin; tar xzf /tmp/tee-runtime.tgz -C /opt; install -m644 /tmp/tzdev.ko /usr/local/lib/tzdev.ko 2>/dev/null; install -m755 /tmp/t2s-propserv.py /usr/local/bin/t2s-propserv.py; systemctl restart t2s-propserv.service t2s-tzdaemon.service 2>/dev/null; echo tee runtime installed' 2>/dev/null
+    fi
     exit 0; }
   sleep 1
 done

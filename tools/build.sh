@@ -392,7 +392,7 @@ cp ../kernel/drivers/abox2100/exynos2100-abox2-reg.h sound/soc/samsung/exynos210
 cp ../kernel/drivers/sound/exynos2100-vts-slif.c sound/soc/samsung/exynos2100-vts-slif.c
 cp ../kernel/drivers/sound/t2s-audio-machine.c sound/soc/samsung/t2s-audio-machine.c
 cp ../kernel/drivers/clk/clk-t2s-acpm-gpu.c drivers/clk/clk-t2s-acpm-gpu.c
-cp -r ../kernel/drivers/misc/tzdev drivers/misc/tzdev
+rm -rf drivers/misc/tzdev; cp -r ../kernel/drivers/misc/tzdev drivers/misc/tzdev
 cp ../kernel/drivers/fingerprint/qbt2000_common.c drivers/firmware/qbt2000_common.c
 cp ../kernel/drivers/fingerprint/qbt2000_spidev.c drivers/firmware/qbt2000_spidev.c
 cp ../kernel/drivers/fingerprint/qbt2000_common.h drivers/firmware/qbt2000_common.h
