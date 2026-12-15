@@ -114,6 +114,10 @@ static int tzdev_sysconf_init(void)
 	}
 
 	memcpy(&tz_sysconf.swd_sysconf, ch->buffer, sizeof(struct tzio_swd_sysconf));
+	/* T2S: clear EARLY_SWD_INIT so tzdaemon's startup loader runs
+	 * and uploads the container (EL3 reports it set from tzsw
+	 * bootstrap, but drivers never register without upload). */
+	tz_sysconf.swd_sysconf.flags &= ~SYSCONF_SWD_EARLY_SWD_INIT;
 out:
 	tz_iwio_put_aux_channel();
 

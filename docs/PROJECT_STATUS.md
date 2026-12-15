@@ -1001,3 +1001,20 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     /vendor/tee/startup.tzar, phone healthy. Fingerprint
     parked: TEEC client path proven for resident TAs; file-TA
     loading blocked at EL3 ACSD.
+  - Bisect update 14 (2026-12-15): genuine startup container
+    obtained from stock firmware BL tzar.img (identical across
+    2023 EWF3 / 2023 EWH5 / 2025 JHZC2; sha256 5b98e0ad...).
+    All upload paths panic EL3 userboot (tzinitd.c:52) in our
+    env: kernel deploy (built-in early / module late, cred
+    mismatch), userspace userboot socket (any stamp; reply
+    result=0 with valid-clock pushes, then panic processing),
+    tzdaemon loader (sysconf bit0 cleared forces upload ->
+    same panic). Agent-invoke upload hangs (no reply, no EL3
+    log processing lines). EL3 time: RTC resets to 2017/2020
+    at boot; ree_time pushes now gated on valid clock
+    (sec>1.7e9) -- no effect on gate. Stock Android (same
+    device, unlocked) enrolls fingerprints fine; EL3 log
+    oracle (TZLOG) shows ACSD Driver[2] ENOENT is the sole
+    blocker in mainline. Phone left healthy: built-in tzdev,
+    deploy off, stamp mode3 default, startup.tzar NOT placed
+    (its presence makes tzdaemon loader panic EL3 at boot).

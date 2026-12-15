@@ -9,7 +9,7 @@ cmd=1 SETPROP -> store + reply {1, 0}; cmd=2 GETPROP -> reply
 is what tzdaemon uses when they are absent. Run as root.
 """
 import os
-import socket
+import socket, os
 import struct
 import threading
 
@@ -48,6 +48,7 @@ def main():
         pass
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.bind(SOCK_PATH)
+    os.chmod("/dev/socket/property_service", 0o777)
     s.listen(16)
     while True:
         conn, _ = s.accept()
