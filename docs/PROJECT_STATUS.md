@@ -750,3 +750,13 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
     +0x24 hsi2c8 works). SW_CONF regs are write-only (reads hang).
     Further progress needs CAL-clock programming (cmucal-vclk tables
     are in-tree at drivers/soc/samsung/cal-if/exynos2100/) or TRM.
+  - Bisect update 4 (final): with QCH_CMU_PERIC0 (0x3010), RSTNSYNC
+    BUSP (0x20b4) and USI02 (0x20c4) all forced manual-on and held,
+    writel to sysreg_peri+0x14 still hangs instantly. The USI2
+    SW_CONF slice is gated by a CAL-owned element with no AP-visible
+    register found after ~20 probe cycles (each wrong guess = SoC
+    hang). Full E2100 PERIC0 map is in-tree at
+    drivers/soc/samsung/cal-if/exynos2100/cmucal-sfr.c (mux 0x100c,
+    div 0x180c, RSTNSYNC 0x20c4, QCH 0x302c) for a future CAL-client
+    implementation. Fingerprint SPI parked; stage-1a (events/power
+    driver, LDO24) retained and harmless.
