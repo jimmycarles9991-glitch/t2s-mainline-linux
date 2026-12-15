@@ -925,3 +925,24 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     malformed containers -- format probing is reboot-per-attempt.
     Container header (from tzdaemon loader validation):
     {u32 total_size, u32 magic=0xc8cd7a59, ...entries EL3-parsed}.
+  - Bisect update 11 (2026-12-15): EL3 log oracle online
+    (CONFIG_TZ_BOOT_LOG + CONFIG_TZLOG=y/POLLING; SW_BOOT>/SW>
+    lines in dmesg). Root cause of file-TA SECURITY pinpointed:
+    root_task get_tapp_status() -> "Can not open Driver [2]:
+    ENOENT" -> [ACSD] ta_status_valid fails -> verify_ta_image
+    fails -> deploy fails 0xffff000f. Drivers register at EL3
+    when the startup container is uploaded; in our env it never
+    is (tzdaemon agent invoke long-polls forever; container file
+    /vendor/tee/startup.tzar absent in stock dumps too; stock
+    kernel has no deploy_tzar code/blobs either). Container
+    format (from tzdaemon loader validation + public RE):
+    header {u32 total_size, u32 magic=0xc8cd7a59, ...} then
+    entries {i32 name_len, i32 data_len, name, data} (data may
+    be LZ4-custom-framed); entries are SWd libs + root_task +
+    resident TAs (S10 list documented by astarasikov). Kernel
+    version SMC patch (pass 5.4.242) and EL3 RTC push via
+    ree_time (EL3 RTC resets to 2017/2020 at boot; certs valid
+    2022-2042) both tested: no effect on the gate. Next: obtain
+    genuine exynos2100 startup.tzar (stock ramdisk/tzsw only;
+    not in public kernel trees) or replicate tzdaemon's full
+    stock env (system user, taadaemon/conscrypt, logd).

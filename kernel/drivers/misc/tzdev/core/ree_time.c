@@ -59,6 +59,11 @@ static int tz_ree_time_kthread(void *data)
 		}
 
 		pr_info("REE_TIME SWd connected\n");
+		ktime_get_real_ts64(&ts);
+		ree_time.sec = ts.tv_sec;
+		ree_time.nsec = ts.tv_nsec;
+		len = tz_iwsock_write(ree_time_conn, &ree_time, sizeof(ree_time), 0);
+		pr_info("REE_TIME push unsolicited time sec=%lld len=%zd\n", (long long)ts.tv_sec, len);
 
 		/* Process REE time requests from SWd */
 		while (!kthread_should_stop()) {
