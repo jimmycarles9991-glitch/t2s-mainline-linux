@@ -695,3 +695,31 @@ Built `boot-mainline88bl.img` (step47.sh, HOST_BUILD=1; sha256
   (next kernel build), t2s-profile Balanced -> schedutil.
   scaling_max_freq ceilings (1560/2288/2608 policy maxes) retained
   against heat soak. No flash needed for the service-level default.
+
+## 14. Fingerprint stage-1 (2026-12-15): driver ported, SPI parked on CMU_PERIC0
+
+- Ported stock kernel fingerprint driver (qbt2000_common + qbtspi,
+  drivers/fingerprint/) to mainline APIs (gpiod, regulator, no
+  sysfs/boost/debug-timer, non-secure path always). LDO24 regulator
+  added to t2s_s2mps23_ldo25 driver (ctrl 0x5c, VDD_BTP_1P8).
+  DT: qbt2000 platform node (IPC=gpa1-3, WUHB=gpa1-1, btp-supply=LDO24,
+  pinctrl power groups), USI2 wrapper + SPI2 + qbtspi child (all three
+  currently status=disabled, see below).
+- Verified: driver probes clean, /dev/qbt2000_fd+_ipc created,
+  POWER_CONTROL toggles LDO24 (ACPM), GET_MODELINFO (DT string),
+  ENABLE_WUHB/IPC ioctls OK. No finger events: sensor MCU needs SPI
+  init (firmware load) which only HAL/TZ do on stock.
+- **SPI2 enable hangs boot** (even USI2 wrapper alone): exynos-usi
+  probe reads USI block registers on a gated ipclk. LK leaves USI2
+  clocks gated (TZ owns this SPI on stock; CONFIG_FINGERPRINT_SECURE=y
+  disables qbtspi entirely in stock kernel). Bisect-confirmed:
+  all-disabled boots clean, wrapper-only hangs.
+- CMU_PERIC0 ungating blocked on identification: vendor clocks are
+  CAL-firmware mediated (no offsets in source). E8895 map does not
+  transfer (mux read at +0x10b0 and gate-page dump hang the SoC;
+  only +0x20bc read sane: 0x200000). Sysreg offset 0x14 for USI2 is
+  confirmed correct by stock DT pattern (sequential per-USI).
+- Next: identify CMU_PERIC0 base/gates for USI02 from stock DTB
+  clock-controller windows, or accept SPI parked. Phone modules:
+  qbt2000_common/qbt2000_spidev loaded via t2s-audio.service insmods
+  (pushroot installs), LDO24 builtin in kernel image.

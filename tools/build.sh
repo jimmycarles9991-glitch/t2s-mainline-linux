@@ -392,6 +392,14 @@ cp ../kernel/drivers/abox2100/exynos2100-abox2-reg.h sound/soc/samsung/exynos210
 cp ../kernel/drivers/sound/exynos2100-vts-slif.c sound/soc/samsung/exynos2100-vts-slif.c
 cp ../kernel/drivers/sound/t2s-audio-machine.c sound/soc/samsung/t2s-audio-machine.c
 cp ../kernel/drivers/clk/clk-t2s-acpm-gpu.c drivers/clk/clk-t2s-acpm-gpu.c
+cp ../kernel/drivers/fingerprint/qbt2000_common.c drivers/firmware/qbt2000_common.c
+cp ../kernel/drivers/fingerprint/qbt2000_spidev.c drivers/firmware/qbt2000_spidev.c
+cp ../kernel/drivers/fingerprint/qbt2000_common.h drivers/firmware/qbt2000_common.h
+cp ../kernel/drivers/fingerprint/fingerprint_common.h drivers/firmware/fingerprint_common.h
+cp ../kernel/drivers/fingerprint/fingerprint.h drivers/firmware/fingerprint.h
+cp ../kernel/drivers/fingerprint/fingerprint_sysfs.h drivers/firmware/fingerprint_sysfs.h
+grep -q T2S_QBT2000 drivers/firmware/Kconfig || printf 'config T2S_QBT2000\n\ttristate "Samsung QBT2000 fingerprint sensor (t2s)"\n\tdepends on SPI && GPIOLIB\n' >> drivers/firmware/Kconfig
+grep -q T2S_QBT2000 drivers/firmware/Makefile || echo 'obj-$(CONFIG_T2S_QBT2000) += qbt2000_common.o qbt2000_spidev.o' >> drivers/firmware/Makefile
 grep -q CLK_T2S_ACPM_GPU drivers/clk/Kconfig || printf 'config CLK_T2S_ACPM_GPU\n\ttristate "Exynos2100 GPU clock via ACPM DVFS (t2s)"\n\tdepends on COMMON_CLK\n' >> drivers/clk/Kconfig
 grep -q clk-t2s-acpm-gpu drivers/clk/Makefile || echo 'obj-\$(CONFIG_CLK_T2S_ACPM_GPU) += clk-t2s-acpm-gpu.o' >> drivers/clk/Makefile
 grep -q EXYNOS2100_VTS_SLIF sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_EXYNOS2100_VTS_SLIF\n\ttristate "Samsung Exynos2100 VTS serial LIF (DMIC to ABOX)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
@@ -416,7 +424,7 @@ grep -q t2s_usbphy drivers/phy/Makefile || echo 'obj-\$(CONFIG_GENERIC_PHY) += t
 grep -q t2s_fmp drivers/firmware/Makefile || echo "obj-y += t2s_fmp.o" >> drivers/firmware/Makefile
 M="make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-"
 \$M tinyconfig
-scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s.fragment ../kernel/config/t2s-v13.fragment ../kernel/config/t2s-v17.fragment ../kernel/config/t2s-v19.fragment ../kernel/config/t2s-v20.fragment ../kernel/config/t2s-v22.fragment ../kernel/config/t2s-v21.fragment
+scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s.fragment ../kernel/config/t2s-fingerprint.fragment ../kernel/config/t2s-v13.fragment ../kernel/config/t2s-v17.fragment ../kernel/config/t2s-v19.fragment ../kernel/config/t2s-v20.fragment ../kernel/config/t2s-v22.fragment ../kernel/config/t2s-v21.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v23.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v24.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v25.fragment

@@ -114,6 +114,18 @@ static const struct regulator_ops t2s_ldo25_ops = {
 	.get_voltage_sel = t2s_ldo25_get_voltage_sel,
 };
 
+static const struct regulator_desc t2s_ldo24_desc = {
+	.name = "VDD_BTP_1P8",
+	.of_match = "btp-1p8",
+	.ops = &t2s_ldo25_ops,
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.min_uV = LDO25_MIN_UV,
+	.uV_step = LDO25_STEP_UV,
+	.n_voltages = LDO25_N_VOLTAGES,
+	.enable_time = 1000,
+};
+
 static const struct regulator_desc t2s_ldo26_desc = {
 	.name = "nfc_pvdd",
 	.of_match = "nfc-pvdd",
@@ -176,6 +188,7 @@ static int t2s_ldo25_probe(struct platform_device *pdev)
 	config.driver_data = l;
 
 	rdev = devm_regulator_register(dev,
+			l->ctrl_reg == 0x5c ? &t2s_ldo24_desc :
 			l->ctrl_reg == 0x5e ? &t2s_ldo26_desc : &t2s_ldo25_desc,
 			&config);
 	if (IS_ERR(rdev))
@@ -188,6 +201,7 @@ static int t2s_ldo25_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id t2s_ldo25_of_match[] = {
+	{ .compatible = "t2s,s2mps23-ldo24", .data = (void *)(uintptr_t)0x5c },
 	{ .compatible = "t2s,s2mps23-ldo25", .data = (void *)(uintptr_t)0x5d },
 	{ .compatible = "t2s,s2mps23-ldo26", .data = (void *)(uintptr_t)0x5e },
 	{ }

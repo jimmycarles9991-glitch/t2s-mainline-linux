@@ -599,6 +599,13 @@ reserved-memory {
 		clock-output-names = "spi7";
 	};
 
+	clk_spi2: clock-spi2 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "spi2";
+	};
+
 	clk_pdma0: clock-pdma0 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -1118,6 +1125,20 @@ reserved-memory {
             GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH
             GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH
         >;
+
+        btp_ipc: btp-ipc {
+            samsung,pins = "gpa1-3";
+            samsung,pin-function = <15>;
+            samsung,pin-pud = <0>;
+            samsung,pin-drv = <3>;
+        };
+
+        btp_wuhb: btp-wuhb {
+            samsung,pins = "gpa1-1";
+            samsung,pin-function = <15>;
+            samsung,pin-pud = <1>;
+            samsung,pin-drv = <3>;
+        };
     };
 
 		/* v124: stock gpa2 bank is an irqchip (SPI 65-72); needed so BT
@@ -1284,6 +1305,28 @@ tsp_attn_irq: tsp-attn-irq {
 
 			interrupt-controller;
 			#interrupt-cells = <2>;
+
+			spi_fp_bus: spi-fp-bus {
+				samsung,pins = "gpp2-3", "gpp2-0", "gpp2-1", "gpp2-2";
+				samsung,pin-function = <2>;
+				samsung,pin-pud = <0>;
+				samsung,pin-drv = <0>;
+			};
+
+			spi_fp_inactive: spi-fp-inactive {
+				samsung,pins = "gpp2-0", "gpp2-1", "gpp2-2";
+				samsung,pin-function = <0>;
+				samsung,pin-pud = <1>;
+				samsung,pin-drv = <0>;
+			};
+
+			spi_cs_fp_inactive: spi-cs-fp-inactive {
+				samsung,pins = "gpp2-3";
+				samsung,pin-function = <1>;
+				samsung,pin-pud = <3>;
+				samsung,pin-drv = <0>;
+				samsung,pin-val = <1>;
+			};
 		};
 
 		gpp3: gpp3-gpio-bank {
@@ -1663,6 +1706,18 @@ tsp_attn_irq: tsp-attn-irq {
 			regulator-name = "nfc_pvdd";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+			regulator-ramp-delay = <12000>;
+		};
+
+		/* S2MPS23 LDO24 = fingerprint BTP 1.8 V (stock VDD_BTP_1P8). */
+		btp_1p8: btp-1p8 {
+			compatible = "t2s,s2mps23-ldo24";
+			acpm-channel = <2>;
+			pmic-type = <1>;
+			pmic-chan = <0>;
+			regulator-name = "VDD_BTP_1P8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1910000>;
 			regulator-ramp-delay = <12000>;
 		};
 	};
@@ -2163,6 +2218,41 @@ tsp_attn_irq: tsp-attn-irq {
 		};
 	};
 
+	usi_peric0_spi2: usi@105900c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x105900c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_peri 0x14>;
+		samsung,mode = <USI_V2_SPI>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clk_spi2>, <&clk_spi2>;
+		clock-names = "pclk", "ipclk";
+		/* DISABLED: spi2 probe hangs on unclocked PERIC bus (LK leaves
+		 * USI2 clocks gated; TZ owns this SPI on stock). Re-enable
+		 * only with real CMU_PERIC clock ungating. */
+		status = "disabled";
+
+		spi2: spi@10590000 {
+			compatible = "samsung,exynos-spi";
+			reg = <0x0 0x10590000 0x0 0xc0>;
+			interrupts = <GIC_SPI 520 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&clk_spi2>, <&clk_spi2>;
+			clock-names = "spi", "spi_busclk0";
+			samsung,spi-fifosize = <64>;
+			samsung,spi-src-clk = <0>;
+			status = "disabled";
+
+			qbtspi@0 {
+				compatible = "qcom,qbtspi";
+				reg = <0>;
+				spi-max-frequency = <35000000>;
+			};
+		};
+	};
+
 	usi_peric2_spi: usi@11ec00c0 {
 		compatible = "samsung,exynos850-usi";
 		reg = <0x0 0x11ec00c0 0x0 0x20>;
@@ -2302,6 +2392,26 @@ vts_slif: vts-slif@15340000 {
 	mic1-supply = <&amp_va>;
 	status = "okay";
 };
+
+/* QBT2608 fingerprint sensor (stock qbt2000 platform node):
+ * IPC=gpa1-3, WUHB=finger-detect=gpa1-1, BTP rail=LDO24,
+ * SPI pins managed by the driver via poweron/poweroff states. */
+qbt2000: qbt2000 {
+	compatible = "qcom,qbt2000";
+	ipc-gpios = <&gpa1 3 GPIO_ACTIVE_HIGH>;
+	wuhb-gpios = <&gpa1 1 GPIO_ACTIVE_HIGH>;
+	btp-supply = <&btp_1p8>;
+	qcom,position = "31.12,0.00,7.50,8.25,14.80,14.80,13.00,13.00,5.00";
+	qcom,modelinfo = "G99X";
+	qcom,chipid = "QBT2608";
+	pinctrl-names = "default", "pins_poweron", "pins_poweroff";
+	pinctrl-0 = <&btp_ipc &btp_wuhb>;
+	pinctrl-1 = <&spi_fp_bus>;
+	pinctrl-2 = <&spi_fp_inactive &spi_cs_fp_inactive>;
+	/* disabled until SPI2 clocks are ungated (see usi2 note) */
+	status = "okay";
+};
+
 
 };
 
