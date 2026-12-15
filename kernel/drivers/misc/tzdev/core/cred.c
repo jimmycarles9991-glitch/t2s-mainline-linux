@@ -46,7 +46,7 @@ static const uint8_t kernel_client_hash[CRED_HASH_SIZE] = {
 /* T2S: 0=real creds, 1=stamp HAL hash+uid/gid, 2=stamp HAL hash only */
 static int tzdev_stamp_mode = 1;
 module_param(tzdev_stamp_mode, int, 0644);
-MODULE_PARM_DESC(tzdev_stamp_mode, "cred stamp mode: 0=off 1=hash+uid 2=hash only");
+MODULE_PARM_DESC(tzdev_stamp_mode, "cred stamp mode: 0=off 1=HAL hash+uid 2=HAL hash only 3=tzdaemon hash");
 
 static int tz_crypto_file_sha256(uint8_t *hash, struct file *file)
 {
@@ -184,7 +184,10 @@ unlock:
 		 * (sha256 of vendor.samsung...fingerprint@3.0-service,
 		 * runs as system:system) so EL3 per-TA client whitelists
 		 * accept our own TEEC clients. Our kernel, our driver. */
-		memcpy(&cred->hash, hal_hash, sizeof(cred->hash));
+		if (tzdev_stamp_mode == 3)
+			memcpy(&cred->hash, tzdaemon_hash, sizeof(cred->hash));
+		else
+			memcpy(&cred->hash, hal_hash, sizeof(cred->hash));
 		cred->type = TZ_CRED_HASH;
 		if (tzdev_stamp_mode == 1) {
 			cred->uid = 1000;

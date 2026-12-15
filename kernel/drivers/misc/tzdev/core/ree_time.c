@@ -58,6 +58,8 @@ static int tz_ree_time_kthread(void *data)
 			goto out;
 		}
 
+		pr_info("REE_TIME SWd connected\n");
+
 		/* Process REE time requests from SWd */
 		while (!kthread_should_stop()) {
 			if ((len = tz_iwsock_read(ree_time_conn, &req,
@@ -68,6 +70,7 @@ static int tz_ree_time_kthread(void *data)
 			}
 
 			ktime_get_real_ts64(&ts);
+			pr_info("REE_TIME req -> sec=%lld nsec=%ld\n", (long long)ts.tv_sec, ts.tv_nsec);
 			ree_time.sec = ts.tv_sec;
 			ree_time.nsec = ts.tv_nsec;
 			if ((len = tz_iwsock_write(ree_time_conn, &ree_time,
