@@ -611,9 +611,6 @@ reserved-memory {
 	 * Parents are oscclk-only: no CMU_TOP provider in this tree. */
 	cmu_peric0: clock-controller@10400000 {
 		compatible = "samsung,exynos2200-cmu-peric0";
-		/* reg size 0x10000: samsung_is_auto_capable() -> init_auto,
-		 * skips exynos_arm64_init_clocks gate-reg MANUAL writes
-		 * (2200-layout offsets hang on 2100 hw) */
 		reg = <0x0 0x10400000 0x0 0x10000>;
 		#clock-cells = <1>;
 		clocks = <&clk_osc>;
@@ -2251,10 +2248,12 @@ tsp_attn_irq: tsp-attn-irq {
 		 * pclk = GOUT_PERIC0_USI02_USI_PCLK(12), ipclk = IPCLK(11) */
 		clocks = <&cmu_peric0 12>, <&cmu_peric0 11>;
 		clock-names = "pclk", "ipclk";
-		/* DISABLED: SW_CONF+0x14 write stalls the fabric even with the
-		 * full clk-driver clock chain prepared (secure sysreg slice;
-		 * TZ owns fingerprint SPI on stock). Keep clocks registered
-		 * for future work; do not enable until slice is accessible. */
+		/* DISABLED: SW_CONF+0x14 write stalls the fabric in every
+		 * configuration (auto/manual gates, clk-driver prepared,
+		 * probe-module forced incl. QCH/BUS0/SYSREG/IPCLK9/PCLK9).
+		 * NFC slice (+0x1c) works; fingerprint slice is
+		 * secure-guarded (SMC_REG whitelist also excludes sysreg).
+		 * Peric0 clocks stay registered for future work. */
 		status = "disabled";
 
 		spi2: spi@10590000 {

@@ -853,3 +853,16 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     owning fingerprint SPI); no AP-side path exists. spi2 DT
     stays disabled; clk groundwork retained. Fingerprint remains
     parked at stage-1a.
+  - Bisect update 7 (2026-12-15): spi2-enabled builds hang at boot
+    in every configuration (clk-driver manual gates, auto gates,
+    probe-module forced QCH/RSTNSYNC/BUS0/SYSREG/IPCLK9/PCLK9,
+    wrapper-only and wrapper+spi). Discriminating probe test:
+    sysreg_peri+0x1c (NFC slice) write returns fine in the same
+    boot where +0x14 (USI2 slice) stalls the fabric permanently.
+    SMC_CMD_REG EL3 SFR access works for whitelisted ranges
+    (0x19C20000 ret=0) but rejects sysreg addresses (-2). The
+    USI2 SW_CONF slice is secure-guarded at register level; TZ
+    owns fingerprint SPI (stock CONFIG_FINGERPRINT_SECURE=y).
+    No AP-side path remains that does not require the Samsung
+    TEE stack (Kinibi/tzdev trustlet loading + HAL userspace).
+    spi2 stays disabled in DT; peric0 clocks remain registered.
