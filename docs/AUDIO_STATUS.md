@@ -357,3 +357,30 @@ against vendor clk set_rate calls in vts_s_lif_soc.c startup.
   the block is gated at idle — only read during active streams.
 - Phone modules after session: slif a120e064 (SYS_SEL+SLAVE+tele-safe),
   abox2 a7690f6b (drain fix). Mic still silent; speaker unaffected.
+
+### Mic session 2026-12-15 (parked again — VTS core domain)
+
+Progress this session (all in-tree, modules on phone):
+- LDO30 micbias confirmed off at boot; enabling alone insufficient.
+- DMIC_IF CONTROL SYS_SEL=4 was being written to the WRONG block
+  (sys 0x15511004); correct block is dmic_if0 @0x15570000 (+if1
+  @0x155d0000) with master-enable bit31 in/offsets 0x0/0x4. Driver
+  now primes both blocks in slif_enable (verified held mid-stream).
+- DMIC_IF dividers corrected to E2100 cmucal-sfr map (DMIC_IF
+  0x1810=/48, DIV2 0x1814=/2; was E990 offsets 0x1814/0x1818).
+- DMIC_AUD/DMIC_IF/SERIAL_LIF QCH + HWACG gates force-enabled in
+  driver (all read expired at boot; writes hold).
+- CONFIG_SLAVE programmed; capture stop/close drain-wait added
+  (streams now fail cleanly, no wedge on close-unmap).
+- Result: LIF delivers frames (UAIF6 ERROR_OF_MIC stays clear with
+  WDMA off), but decimator FIFO frozen at idle (-14) and WDMA1
+  aborts on enable (ERROR_OF_MIC returns). DMIC_AUD0 APB regs read
+  fine (EN/CONTROL), but reads of DSP-domain regs (PCNT @+0x110)
+  HANG the SoC. VTS core block @0x15510000 (SYSPOWER @+0x500) also
+  unresponsive (read hangs) -> VTS MCU domain off; decimators are
+  likely held by the unbooted VTS co-processor. Next step when
+  resumed: boot VTS firmware (vts.bin in vendor dump, imgloader
+  sequence in vendor vts.c) or find its power/reset control.
+- Safety map additions: CMU_VTS QCH page 0x3000+ reads hang when
+  gated (DMIC_AUD0 PCNT, SYSPOWER); SW_CONF sysreg regs are
+  write-only (reads hang); MICBIAS/LDO30 + DMIC gates above.
