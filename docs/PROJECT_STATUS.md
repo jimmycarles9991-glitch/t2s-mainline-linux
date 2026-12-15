@@ -881,3 +881,25 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     Next: deploy FINGER trustlet (vendor/tee/...46494e474502)
     via tzdaemon, then HAL service. Patch 0305 + sources in
     kernel/drivers/misc/tzdev/.
+  - Bisect update 9 (2026-12-15): TEEC client path proven with our
+    own glibc client (tools/teecprobe.c) using exact libteecl flow:
+    open /dev/tzdev, iwd setsockopt (SOL_IWD/MAX_MSG=256), connect
+    root_task, InitializeContext serial 0. Earlier hangs were probe
+    bugs (RECV_MSG takes tz_msghdr not tz_uiwsock_data; serial must
+    start at 0), NOT a cred-hash wall at root_task. PREPARE+OPEN of
+    EL3-resident TAs succeeds from our client (verified). File-based
+    trustlets (FINGER, GATEKEEPER, driver TAs) still rejected at
+    PREPARE with TEEC_ERROR_SECURITY in our environment -- including
+    stock tzts_daemon's own driver-TA prepares -- while stripped
+    images give BAD_FORMAT, so EL3 format parsing is fine and the
+    gate is signature/policy/registration: tzdaemon's container
+    registration invoke to its EL3 agent never replies here (45s+),
+    unlike stock. Cred-stamp experiments (tzdev_stamp_mode param:
+    stamp stock fp-HAL sha256 + uid1000 for non-tzdaemon clients)
+    did not lift the gate. Binder enabled in kernel
+    (CONFIG_ANDROID_BINDER_IPC, binder/hwbinder/vndbinder);
+    hwservicemanager + fp HAL service staged under the Bionic
+    runtime; HAL exits before TA open without a framework client.
+    Commits: 00e14f6 (binder, cred stamp, probe+iotrace tools).
+    Release v126 updated: sha256
+    466b7e3f3c00a212b5e35a8f0f6cc338b74596391d8f61646ac4accb3c9f1b5a.
