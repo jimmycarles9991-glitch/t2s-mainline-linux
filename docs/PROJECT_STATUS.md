@@ -903,3 +903,25 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     Commits: 00e14f6 (binder, cred stamp, probe+iotrace tools).
     Release v126 updated: sha256
     466b7e3f3c00a212b5e35a8f0f6cc338b74596391d8f61646ac4accb3c9f1b5a.
+  - Bisect update 10 (2026-12-15): File-TA PREPARE gate narrowed.
+    Our glibc TEEC client now PREPARE+OPEN+INVOKEs EL3-resident TAs
+    successfully. All file-based TAs (FINGER/GATEKEEPER/driver TAs)
+    return TEEC_ERROR_SECURITY at PREPARE in our environment --
+    including stock tzts_daemon's own driver-TA prepares (captured
+    via tools/iotrace.c ptrace tracer) -- while EL3 replies
+    instantly without consulting tzdaemon. Ruled out: packet format
+    (byte-identical to stock captures), cred hash/uid stamps
+    (real, HAL hash, HAL hash+uid1000, tzdaemon hash), image bytes
+    (memcmp-verified in region), SEC2 stripping (BAD_FORMAT),
+    PFN width (32-bit, matches stock), iwio/mem/platform code
+    (identical to stock), EL3 time (ree_time socket connects but
+    EL3 never requests time; code stock-identical). tzdaemon's
+    container-registration invoke to its EL3 agent TA never replies
+    here (45s+; invoke path itself proven healthy via resident TA).
+    Suspects: EL3 registration state (tzdaemon StartupLoader;
+    /vendor/tee/startup.tzar absent in stock dumps too), NWd kernel
+    version SMC (7.3 vs stock 5.4; init accepts it), anti-rollback.
+    Userboot container upload probes panic EL3 (IWI_PANIC) on
+    malformed containers -- format probing is reboot-per-attempt.
+    Container header (from tzdaemon loader validation):
+    {u32 total_size, u32 magic=0xc8cd7a59, ...entries EL3-parsed}.
