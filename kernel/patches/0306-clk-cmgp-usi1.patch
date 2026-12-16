@@ -180,7 +180,7 @@
  	.nr_clk_ids		= CLKS_NR_CMGP,
  	.clk_regs		= cmgp_clk_regs,
  	.nr_clk_regs		= ARRAY_SIZE(cmgp_clk_regs),
-@@ -3900,6 +3860,61 @@
+@@ -3900,6 +3860,55 @@
  
  static volatile u32 __iomem *t2s_mark;
  static void t2s_stage(u32 v) { if (t2s_mark) WRITE_ONCE(*t2s_mark, v); }
@@ -190,59 +190,53 @@
 + * USI1 + SYSREG gates to manual-on (MANUAL bit20 | CG_VAL bit21,
 + * cmucal ra_set_gate semantics) and raise the matching QCH requests
 + * (ENABLE|CLOCK_REQ, expire preserved - same pattern as the AUD /
-+ * DPUF0 SysMMU QCH forcing in exynos-s2mpu.c). Also ungates the
-+ * CMU_ALIVE CLKCMU_CMGP_BUS/PERI gates and LHS_AXI_C_CMGP QCH that
-+ * feed CMU_CMGP. CCF gate clocks above still toggle CG_VAL per
-+ * consumer; MANUAL/QCH stay set. */
++ * DPUF0 SysMMU QCH forcing in exynos-s2mpu.c). CCF gate clocks above
++ * still toggle CG_VAL per consumer; MANUAL/QCH stay set.
++ * v2 (2026-12-16): first build hung at boot (framebuffer stage, no
++ * USB gadget). Changes vs v1: CMU_ALIVE ungating REMOVED (unproven
++ * foreign block, prime suspect), CMU_CMGP_CMU gate 0x2004 + LHM
++ * 0x2044 added (clock must propagate into the CMGP block itself),
++ * stage markers 0x11112xxx around each step (readable via ramoops
++ * region 0x9a000000 after a subsequent good boot). */
 +static void __init t2s_cmgp_ungate(void)
 +{
-+	static const u16 gate_off[] = { 0x2064, 0x2084, 0x2088, 0x2078 };
++	static const u16 gate_off[] = { 0x2004, 0x2044, 0x2064, 0x2084,
++				       0x2088, 0x2078 };
 +	static const u16 qch_off[] = { 0x3010, 0x3024, 0x3030, 0x3038,
 +				       0x303c, 0x3044 };
-+	static const u16 alive_gate_off[] = { 0x200c, 0x2044 };
-+	void __iomem *cmu, *alive;
++	void __iomem *cmu;
 +	unsigned int i;
 +	u32 v;
 +
++	t2s_stage(0x11112001);
 +	cmu = ioremap(0x14e00000, 0x3100);
 +	if (!cmu) {
 +		pr_err("t2s-cmgp: CMU_CMGP ioremap failed\n");
++		t2s_stage(0x1111200f);
 +		return;
 +	}
 +	for (i = 0; i < ARRAY_SIZE(gate_off); i++) {
 +		v = readl(cmu + gate_off[i]);
 +		writel(v | (3U << 20), cmu + gate_off[i]);
 +	}
++	t2s_stage(0x11112002);
 +	for (i = 0; i < ARRAY_SIZE(qch_off); i++) {
 +		v = readl(cmu + qch_off[i]);
 +		writel((v & ~3U) | 3U, cmu + qch_off[i]);
 +	}
-+	pr_info("t2s-cmgp: usi1_sr=%08x ipclk=%08x pclk=%08x sysreg=%08x qch_usi1=%08x qch_sysreg=%08x\n",
-+		readl(cmu + 0x2064), readl(cmu + 0x2084), readl(cmu + 0x2088),
-+		readl(cmu + 0x2078), readl(cmu + 0x3044), readl(cmu + 0x303c));
++	t2s_stage(0x11112003);
++	pr_info("t2s-cmgp: cmu=%08x usi1_sr=%08x ipclk=%08x pclk=%08x sysreg=%08x qch_usi1=%08x qch_sysreg=%08x\n",
++		readl(cmu + 0x2004), readl(cmu + 0x2064), readl(cmu + 0x2084),
++		readl(cmu + 0x2088), readl(cmu + 0x2078), readl(cmu + 0x3044),
++		readl(cmu + 0x303c));
 +	iounmap(cmu);
-+
-+	alive = ioremap(0x15800000, 0x3100);
-+	if (!alive) {
-+		pr_err("t2s-cmgp: CMU_ALIVE ioremap failed\n");
-+		return;
-+	}
-+	for (i = 0; i < ARRAY_SIZE(alive_gate_off); i++) {
-+		v = readl(alive + alive_gate_off[i]);
-+		writel(v | (3U << 20), alive + alive_gate_off[i]);
-+	}
-+	v = readl(alive + 0x3068);
-+	writel((v & ~3U) | 3U, alive + 0x3068);
-+	pr_info("t2s-cmgp: alive bus=%08x peri=%08x lhs_qch=%08x\n",
-+		readl(alive + 0x200c), readl(alive + 0x2044),
-+		readl(alive + 0x3068));
-+	iounmap(alive);
++	t2s_stage(0x11112004);
 +}
 +
  static int __init exynos2200_cmu_probe(struct platform_device *pdev)
  {
  	const struct samsung_cmu_info *info;
-@@ -3911,6 +3926,8 @@
+@@ -3911,6 +3920,8 @@
  	t2s_stage(0x11110002);
  	exynos_arm64_register_cmu(dev, dev->of_node, info);
  	t2s_stage(0x11110009);

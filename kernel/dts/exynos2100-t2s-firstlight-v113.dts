@@ -2263,7 +2263,12 @@ tsp_attn_irq: tsp-attn-irq {
 		ranges;
 		clocks = <&cmu_cmgp 27>, <&cmu_cmgp 26>;
 		clock-names = "pclk", "ipclk";
-		status = "okay";
+		/* v2 diagnostic (2026-12-16): v1 hung at boot with the
+		 * wrapper enabled. Disabled here to isolate whether the
+		 * hang is in CMGP clock registration/ungate or in the
+		 * exynos-usi SW_CONF probe path. CMGP clocks + ungate
+		 * still run; re-enable once boot is confirmed. */
+		status = "disabled";
 
 		hsi2c_40: i2c@14f20000 {
 			compatible = "samsung,exynosautov9-hsi2c";

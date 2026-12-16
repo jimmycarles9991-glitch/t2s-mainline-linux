@@ -1043,3 +1043,13 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   gout_cmgp_* enable counts, i2c-1 enumeration, then S5K3J1 detect
   at 0x10 (needs VT rails L5/6/11/16 + reset gpp13-0 + MCLK1
   sequencing per camprobe7).
+- v1 FLASHED by user 2026-12-16 (dd to /dev/sda13 on phone via ssh,
+  verified hash, rebooted): HUNG at boot (framebuffer test image on
+  screen, no USB gadget, no ping). Suspects: CMU_ALIVE ungating in
+  t2s_cmgp_ungate (foreign always-on block) or exynos-usi SW_CONF
+  write to sysreg_cmgp_usi+0x10 still stalling.
+- v2 (2026-12-16): ALIVE ungating removed; CMU_CMGP_CMU gate 0x2004
+  + LHM 0x2044 added to manual-on list; stage markers 0x11112xxx;
+  USI wrapper status=disabled (isolates registration vs SW_CONF
+  probe). Built OK: boot.img sha256 2a990dcc... Awaiting user flash.
+  Fallback good image: boot-mainline121usb-good590.img (a3ee1ea9...).
