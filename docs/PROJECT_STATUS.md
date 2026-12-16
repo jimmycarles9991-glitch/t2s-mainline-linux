@@ -1133,3 +1133,9 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   i2c-1 master dead but harmless (initcall ungates USI1 regs,
   SW_CONF=I2C; transfers time out). Camera park here pending
   register-dump diff from a working boot or CCF variant B test.
+- Variant B (alive pre-ungate in clk probe): HUNG at boot too.
+  Alive-feed theory dead. Registration stalls at probe time for
+  another reason (suspect CMU_CMGP_CMU pclk gate 0x2004 off at
+  LK state; reads stall, writes by s2mpu initcall at subsys level
+  work later). Next: marker-persistence test at 0x9a000100 +
+  blind-writel pre-ungate variant, or park CCF path entirely.
