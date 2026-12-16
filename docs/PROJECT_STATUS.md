@@ -1053,3 +1053,17 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   USI wrapper status=disabled (isolates registration vs SW_CONF
   probe). Built OK: boot.img sha256 2a990dcc... Awaiting user flash.
   Fallback good image: boot-mainline121usb-good590.img (a3ee1ea9...).
+- v2 also HUNG at boot (wrapper disabled - so hang is in CCF
+  cmu_cmgp registration, not USI probe or ALIVE). Released markers
+  were overwritten by the 590 boot; pstore empty.
+- Live diagnosis on 590 (mmio, 2026-12-16): CMGP gates all read
+  0x00200000 (CG_VAL=1, MANUAL=0 auto), QCHs 0x003f0002 (ENABLE=0).
+  Forcing MANUAL|CG_VAL on gates 2064/2084/2088/2078 + QCH |=3 on
+  3024/303c/3044 + SW_CONF=0x4 @sysreg+0x10 works live: USI_CON
+  0->0x80083, i2cdetect -y 1 completes (no ACKs - sensor unpowered).
+- v3: DTS identical to 590 (direct hsi2c_40 node, no cmu_cmgp/
+  sysreg/wrapper nodes); ungate sequence incl. SW_CONF + USI_CON
+  reset clear moved to subsys_initcall in exynos-s2mpu.c (patch
+  0307). CCF cmgp registration abandoned (hangs boot for unknown
+  reason despite live-readable regs). Built: boot.img sha256
+  1ef4a7e3... Awaiting user flash.

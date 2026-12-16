@@ -664,25 +664,6 @@ reserved-memory {
 		clock-names = "oscclk";
 	};
 
-	/* CMU_CMGP clock controller (mainline clk-exynos2200 driver,
-	 * Exynos2100 USI1 clocks added in clk-exynos2200.c patch 0306).
-	 * Parents are oscclk-only: no CMU_ALIVE provider in this tree. */
-	cmu_cmgp: clock-controller@14e00000 {
-		compatible = "samsung,exynos2200-cmu-cmgp";
-		reg = <0x0 0x14e00000 0x0 0x8000>;
-		#clock-cells = <1>;
-		clocks = <&clk_osc>;
-		clock-names = "oscclk";
-	};
-
-	/* [LIVE] CMGP sysreg (stock sysreg_cmgp_usi): USI SW_CONF slices.
-	 * USI1 slice at +0x10. NOTE: accesses hang the SoC while the
-	 * SYSREG pclk gate in CMU_CMGP is off - patch 0306 holds it on. */
-	sysreg_cmgp_usi: syscon@14e22000 {
-		compatible = "samsung,exynos2100-sysreg-cmgp", "syscon";
-		reg = <0x0 0x14e22000 0x0 0x100>;
-	};
-
 	clk_pdma0: clock-pdma0 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -2246,45 +2227,23 @@ tsp_attn_irq: tsp-attn-irq {
 			status = "okay";
 		};
 	};
-	/* v114: front S5K3J1 bus. Stock hsi2c_40 sits behind USI_CMGP1
-	 * (sysreg slice +0x10, SW_CONF=I2C). The v113 direct node read
-	 * all-zero because USI1 is clock-gated in CMU_CMGP at mainline
-	 * boot. Wrap it like the peric buses: exynos-usi programs
-	 * SW_CONF (needs the SYSREG pclk held on by patch 0306) and
-	 * enables the USI1 gates; child clocks are the real CMGP gates
-	 * (IDs in exynos2200-cmu.h: ipclk=26, pclk=27). */
-	usi_cmgp1: usi@14f200c0 {
-		compatible = "samsung,exynos850-usi";
-		reg = <0x0 0x14f200c0 0x0 0x20>;
-		samsung,sysreg = <&sysreg_cmgp_usi 0x10>;
-		samsung,mode = <USI_V2_I2C>;
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-		clocks = <&cmu_cmgp 27>, <&cmu_cmgp 26>;
-		clock-names = "pclk", "ipclk";
-		/* v2 diagnostic (2026-12-16): v1 hung at boot with the
-		 * wrapper enabled. Disabled here to isolate whether the
-		 * hang is in CMGP clock registration/ungate or in the
-		 * exynos-usi SW_CONF probe path. CMGP clocks + ungate
-		 * still run; re-enable once boot is confirmed. */
-		status = "disabled";
-
-		hsi2c_40: i2c@14f20000 {
-			compatible = "samsung,exynosautov9-hsi2c";
-			reg = <0x0 0x14f20000 0x0 0xc0>;
-			interrupts = <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-			clocks = <&cmu_cmgp 26>, <&cmu_cmgp 27>;
-			clock-names = "hsi2c", "hsi2c_pclk";
-			clock-frequency = <400000>;
-			pinctrl-0 = <&hsi2c40_bus>, <&sensor_mclk2_out>;
-			pinctrl-names = "default";
-			status = "okay";
-		};
+	/* v114: front S5K3J1 bus, direct node (590 form). The CMGP
+	 * USI1 ungate + SW_CONF=I2C sequence runs in a subsys_initcall
+	 * in exynos-s2mpu.c (t2s_cmgp_usi1_ungate_init) - the CCF
+	 * cmu_cmgp registration + USI wrapper variants hung the boot. */
+	hsi2c_40: i2c@14f20000 {
+		compatible = "samsung,exynosautov9-hsi2c";
+		reg = <0x0 0x14f20000 0x0 0x1000>;
+		interrupts = <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
+		clock-names = "hsi2c", "hsi2c_pclk";
+		clock-frequency = <400000>;
+		pinctrl-0 = <&hsi2c40_bus>, <&sensor_mclk2_out>;
+		pinctrl-names = "default";
+		status = "okay";
 	};
-
 
 	usi_peric2_i2c: usi@11f100c0 {
 		compatible = "samsung,exynos850-usi";
