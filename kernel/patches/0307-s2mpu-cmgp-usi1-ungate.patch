@@ -1,6 +1,6 @@
 --- a/drivers/soc/samsung/exynos-s2mpu.c
 +++ b/drivers/soc/samsung/exynos-s2mpu.c
-@@ -270,6 +270,65 @@
+@@ -270,6 +270,72 @@
  }
  subsys_initcall(t2s_abox_sysmmu_qch_init);
  
@@ -8,15 +8,14 @@
 + * the hsi2c driver probes. LK leaves USI1+SYSREG in automatic
 + * gating with QCH ENABLE=0: the USI block reads all-zero, transfers
 + * time out, and accesses to the gated sysreg slice hang the SoC.
-+ * Sequence validated live on 590 via mmio (2026-12-16): force the
-+ * USI1 SR/IPCLK/PCLK + SYSREG gates to manual-on (MANUAL bit20 |
-+ * CG_VAL bit21), raise QCH ENABLE|CLOCK_REQ for USI1/SYSREG/I2C1,
-+ * write SW_CONF=I2C (bit2) at sysreg_cmgp+0x10, clear USI_CON
-+ * reset. After this USI_CON reads non-zero and transfers complete.
-+ * NOTE: a CCF cmu_cmgp registration (patch 0306 v1/v2) hung the
-+ * boot twice despite these registers being live-readable, so this
-+ * uses the direct initcall path instead. Runs at subsys_initcall,
-+ * before device_initcall platform probes. */
++ * Sequence validated live (2026-12-16): force USI1 SR/IPCLK/PCLK +
++ * SYSREG gates to manual-on (MANUAL bit20 | CG_VAL bit21), raise
++ * QCH ENABLE|CLOCK_REQ for USI1/SYSREG/I2C1, write SW_CONF=I2C
++ * (bit2) at sysreg_cmgp+0x10, set USI_OPTION bit0, poll USI_CON
++ * until bits beyond reset appear, then clear its reset bit.
++ * v4 additions (I2C gates/alive/LHS) are NOT here: they correlated
++ * with master clocking regressions on #594 boots. Runs at
++ * subsys_initcall, before device_initcall platform probes. */
 +static int __init t2s_cmgp_usi1_ungate_init(void)
 +{
 +	static const u16 gate_off[] = { 0x2064, 0x2084, 0x2088, 0x2078 };
@@ -24,6 +23,7 @@
 +	void __iomem *cmu, *sysreg, *usi;
 +	unsigned int i;
 +	u32 v;
++	int tries;
 +
 +	cmu = ioremap(0x14e00000, 0x3100);
 +	if (!cmu) {
@@ -54,10 +54,17 @@
 +		pr_err("t2s-s2mpu: USI_CMGP1 ioremap failed\n");
 +		return 0;
 +	}
++	v = readl(usi + 0x08);
++	writel(v | 1U, usi + 0x08);
++	for (tries = 0; tries < 20000; tries++) {
++		if (readl(usi + 0x04) & ~1U)
++			break;
++		udelay(10);
++	}
 +	v = readl(usi + 0x04);
 +	writel(v & ~1U, usi + 0x04);
-+	pr_info("t2s-s2mpu: cmgp usi1 ungated, USI_CON=%08x\n",
-+		readl(usi + 0x04));
++	pr_info("t2s-s2mpu: cmgp usi1 ungated, USI_CON=%08x (poll tries=%d)\n",
++		readl(usi + 0x04), tries);
 +	iounmap(usi);
 +	return 0;
 +}

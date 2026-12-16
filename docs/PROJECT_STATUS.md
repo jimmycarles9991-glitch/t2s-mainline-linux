@@ -1084,3 +1084,29 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   SCL+SDA low indefinitely (all MCLK sel/div combos, >5s);
   rst_low -> bus free but no ACK at 0x10. Sensor detect still
   blocked on MCLK-rate/reset semantics. Master side is FIXED.
+- Web search 2026-12-16: no public MAINLINE S21 camera port exists.
+  exynos-linux (pmOS Duranium) only lists Tab Active3/9810 so far;
+  xfwdrev "Chiclet" and linux-on-exynos2100 are vendor-5.4 Android
+  kernels, not mainline. Our port is on its own for camera.
+- Rail map CORRECTED from stock dtbo: VDDA_2.95V_VT=s2mpb02-L15
+  (ctrl 0x2a, val 0xde), VDDIO_1.8V_VT=L9 (0x24, 0xb0),
+  VDDD_1.05V_VT=L5 (0x20, 0xa4), VDDAF_2.8V_VT=L16 (0x2b, 0xd8).
+  Earlier L6/L11 assignment was wrong (L6=VDDIO_SUB, L11=VDDAF_SUB).
+- v4 (#594, full ungate combo in initcall) and v5 (#595, v3 replica
+  + OPTION/CON-poll fix) both boot clean, but master clocking is
+  inconsistent: #593 (v3) clocked after mid-boot accumulated mmio
+  writes + rails-on; replicas with same final register state do
+  NOT clock on fresh boots (first transfer times out, then IP
+  appears wedged for the boot - SW_RST doesn't clear). Suspect a
+  timing/settle element (QCH expire, USER mux enable in CMGP
+  PLL_CON, or alive BUS/PERI dividers) not yet identified.
+- Sensor (with rails on, reset low, bus free): no ACK anywhere.
+  Reset high: transfers time out (sensor stretches/holds SCL or
+  IP wedges). MCLK1=CIS_CLK1 confirmed toggling at pin (sel0 OSC
+  26MHz and sel1 PLL_SHARED2_D2/16~25MHz; PLL_SHARED2=799.5MHz).
+  NOTE: CIS_CLK1 gate parent is mux directly - div reg 0x1818 is
+  NOT in the pin path, sel1 undivided = ~400MHz.
+- Next: bisect kernel builds (cmu_cmgp CCF node variants with the
+  ungate call removed first) to find both the v1/v2 boot hang and
+  the reliable clocking sequence; capture full register dumps in
+  working vs non-working states for diffing.
