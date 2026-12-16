@@ -1139,3 +1139,18 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   LK state; reads stall, writes by s2mpu initcall at subsys level
   work later). Next: marker-persistence test at 0x9a000100 +
   blind-writel pre-ungate variant, or park CCF path entirely.
+- Marker persistence test FAILED: LK zeroes ramoops region
+  (0x9a000000) on every boot - stage markers don't survive hangs.
+- Master clocking: reproduced live ungate writes on #590 do NOT
+  reproduce the one successful session (#593, after ~30min of
+  accumulated experiments incl. TOP CLK2 gate/QCH writes and mux
+  combo loop). Tried live: alive sel 0-3, alive bus manual, CMU/
+  LHM gates, QCH3030/LHS on/off, I2C1-path clocks, AUTO vs MANUAL
+  gates, QCH ENABLE on/off, CON reset clear, sensor power-cycle.
+  USI1 pclk alive (ID=4), SW_CONF=I2C, CON=0 - SCL still never
+  completes a data transfer (quick-write detect completes via
+  poll timeouts). USI0 works throughout with identical-pattern
+  registers. Missing element unidentified.
+- Variant B (alive pre-ungate in clk probe, boot.img sha
+  7406524f) built but NEVER flashed/tested.
+- Phone left on #590 (stable), rails off, reset released.
