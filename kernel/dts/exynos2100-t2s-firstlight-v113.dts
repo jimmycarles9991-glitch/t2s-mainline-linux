@@ -648,12 +648,39 @@ reserved-memory {
 	/* CMU_PERIC0 clock controller (mainline clk-exynos2200 driver,
 	 * Exynos2100 USI02 clocks added in clk-exynos2200.c t2s patch).
 	 * Parents are oscclk-only: no CMU_TOP provider in this tree. */
+	/* Samsung TEEGris (EL3) interrupt lines for tzdev IWI:
+	 * SPI 868 = event, 869 = panic (stock teegris node). */
+	teegris {
+		compatible = "samsung,teegris";
+		interrupts = <GIC_SPI 868 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 869 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
 	cmu_peric0: clock-controller@10400000 {
 		compatible = "samsung,exynos2200-cmu-peric0";
 		reg = <0x0 0x10400000 0x0 0x10000>;
 		#clock-cells = <1>;
 		clocks = <&clk_osc>;
 		clock-names = "oscclk";
+	};
+
+	/* CMU_CMGP clock controller (mainline clk-exynos2200 driver,
+	 * Exynos2100 USI1 clocks added in clk-exynos2200.c patch 0306).
+	 * Parents are oscclk-only: no CMU_ALIVE provider in this tree. */
+	cmu_cmgp: clock-controller@14e00000 {
+		compatible = "samsung,exynos2200-cmu-cmgp";
+		reg = <0x0 0x14e00000 0x0 0x8000>;
+		#clock-cells = <1>;
+		clocks = <&clk_osc>;
+		clock-names = "oscclk";
+	};
+
+	/* [LIVE] CMGP sysreg (stock sysreg_cmgp_usi): USI SW_CONF slices.
+	 * USI1 slice at +0x10. NOTE: accesses hang the SoC while the
+	 * SYSREG pclk gate in CMU_CMGP is off - patch 0306 holds it on. */
+	sysreg_cmgp_usi: syscon@14e22000 {
+		compatible = "samsung,exynos2100-sysreg-cmgp", "syscon";
+		reg = <0x0 0x14e22000 0x0 0x100>;
 	};
 
 	clk_pdma0: clock-pdma0 {
@@ -2219,18 +2246,38 @@ tsp_attn_irq: tsp-attn-irq {
 			status = "okay";
 		};
 	};
-	hsi2c_40: i2c@14f20000 {
-		compatible = "samsung,exynosautov9-hsi2c";
-		reg = <0x0 0x14f20000 0x0 0x1000>;
-		interrupts = <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>;
-		#address-cells = <1>;
-		#size-cells = <0>;
-		clocks = <&clk_hsi2c>, <&clk_hsi2c>;
-		clock-names = "hsi2c", "hsi2c_pclk";
-		clock-frequency = <400000>;
-		pinctrl-0 = <&hsi2c40_bus>, <&sensor_mclk2_out>;
-		pinctrl-names = "default";
+	/* v114: front S5K3J1 bus. Stock hsi2c_40 sits behind USI_CMGP1
+	 * (sysreg slice +0x10, SW_CONF=I2C). The v113 direct node read
+	 * all-zero because USI1 is clock-gated in CMU_CMGP at mainline
+	 * boot. Wrap it like the peric buses: exynos-usi programs
+	 * SW_CONF (needs the SYSREG pclk held on by patch 0306) and
+	 * enables the USI1 gates; child clocks are the real CMGP gates
+	 * (IDs in exynos2200-cmu.h: ipclk=26, pclk=27). */
+	usi_cmgp1: usi@14f200c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x0 0x14f200c0 0x0 0x20>;
+		samsung,sysreg = <&sysreg_cmgp_usi 0x10>;
+		samsung,mode = <USI_V2_I2C>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&cmu_cmgp 27>, <&cmu_cmgp 26>;
+		clock-names = "pclk", "ipclk";
 		status = "okay";
+
+		hsi2c_40: i2c@14f20000 {
+			compatible = "samsung,exynosautov9-hsi2c";
+			reg = <0x0 0x14f20000 0x0 0xc0>;
+			interrupts = <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&cmu_cmgp 26>, <&cmu_cmgp 27>;
+			clock-names = "hsi2c", "hsi2c_pclk";
+			clock-frequency = <400000>;
+			pinctrl-0 = <&hsi2c40_bus>, <&sensor_mclk2_out>;
+			pinctrl-names = "default";
+			status = "okay";
+		};
 	};
 
 

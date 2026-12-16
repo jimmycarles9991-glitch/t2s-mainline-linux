@@ -1018,3 +1018,28 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
     blocker in mainline. Phone left healthy: built-in tzdev,
     deploy off, stamp mode3 default, startup.tzar NOT placed
     (its presence makes tzdaemon loader panic EL3 at boot).
+
+### Camera phase 2 (2026-12-16): CMU_CMGP USI1 clocks + USI wrapper for hsi2c_40
+- Root cause of dead front bus (hsi2c@0x14f20000 CON=0/timeouts):
+  USI_CMGP1 is clock-gated in CMU_CMGP at mainline boot (LK leaves
+  it off; the v113 direct node + clk_hsi2c stub never ungated it),
+  and SW_CONF was never programmed (no sysreg_cmgp_usi node).
+  Accesses to the gated sysreg slice (0x14e22000) hang the SoC.
+- Patch 0306-clk-cmgp-usi1.patch (clk-exynos2200.c, mirrors 0304):
+  Exynos2100 USI1 mux 0x1020 / div 0x1820 (oscclk parents), new
+  gate clocks 25-28 (USI1 SR 0x2064, IPCLK 0x2084, PCLK 0x2088,
+  SYSREG pclk 0x2078 CLK_IS_CRITICAL, CG_VAL bit21), 2100-only
+  clk_regs list. Probe forces MANUAL(bit20)|CG_VAL and QCH
+  ENABLE|CLOCK_REQ for USI1/I2C1/SYSREG/CMU (+ CMU_ALIVE BUS/PERI
+  gates, LHS_AXI_C_CMGP QCH) - vendor ra_set_gate/ra_set_qch
+  semantics from cmucal.
+- DTS: cmu_cmgp node @0x14e00000, sysreg_cmgp_usi syscon@0x14e22000,
+  hsi2c_40 wrapped in usi@0x14f200c0 (sysreg slice +0x10,
+  USI_V2_I2C, real CMGP gate clocks). Image built 2026-12-16
+  (boot-mainline121usb.img, sha256 fed8feeb...), NOT yet flashed
+  (needs user flash approval). Previous good image saved as
+  boot-mainline121usb-good590.img.
+- Next after flash: confirm t2s-cmgp ungate log lines + clk_summary
+  gout_cmgp_* enable counts, i2c-1 enumeration, then S5K3J1 detect
+  at 0x10 (needs VT rails L5/6/11/16 + reset gpp13-0 + MCLK1
+  sequencing per camprobe7).
