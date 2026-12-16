@@ -1,6 +1,6 @@
 --- a/drivers/soc/samsung/exynos-s2mpu.c
 +++ b/drivers/soc/samsung/exynos-s2mpu.c
-@@ -270,6 +270,72 @@
+@@ -270,6 +270,83 @@
  }
  subsys_initcall(t2s_abox_sysmmu_qch_init);
  
@@ -18,9 +18,10 @@
 + * subsys_initcall, before device_initcall platform probes. */
 +static int __init t2s_cmgp_usi1_ungate_init(void)
 +{
-+	static const u16 gate_off[] = { 0x2064, 0x2084, 0x2088, 0x2078 };
++	static const u16 gate_off[] = { 0x202c, 0x2030, 0x2064, 0x2084,
++				       0x2088, 0x2078 };
 +	static const u16 qch_off[] = { 0x3024, 0x303c, 0x3044 };
-+	void __iomem *cmu, *sysreg, *usi;
++	void __iomem *cmu, *alive, *sysreg, *usi;
 +	unsigned int i;
 +	u32 v;
 +	int tries;
@@ -39,6 +40,16 @@
 +		writel((v & ~3U) | 3U, cmu + qch_off[i]);
 +	}
 +	iounmap(cmu);
++
++	/* CMU_ALIVE PERI gate manual-on (mid-boot live session had
++	 * this set when transfers first clocked; v4's LHS/QCH3030
++	 * additions are deliberately absent - suspected breakers) */
++	alive = ioremap(0x15800000, 0x3100);
++	if (alive) {
++		v = readl(alive + 0x2044);
++		writel(v | (3U << 20), alive + 0x2044);
++		iounmap(alive);
++	}
 +
 +	sysreg = ioremap(0x14e22000, 0x100);
 +	if (!sysreg) {

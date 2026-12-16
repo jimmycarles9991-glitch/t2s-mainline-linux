@@ -180,7 +180,7 @@
  	.nr_clk_ids		= CLKS_NR_CMGP,
  	.clk_regs		= cmgp_clk_regs,
  	.nr_clk_regs		= ARRAY_SIZE(cmgp_clk_regs),
-@@ -3900,6 +3860,55 @@
+@@ -3900,6 +3860,78 @@
  
  static volatile u32 __iomem *t2s_mark;
  static void t2s_stage(u32 v) { if (t2s_mark) WRITE_ONCE(*t2s_mark, v); }
@@ -233,29 +233,41 @@
 +	t2s_stage(0x11112004);
 +}
 +
++/* t2s bisect B: registration hangs at probe time (arch_initcall)
++ * on Exynos2100 - CMU_CMGP block clock feed (CMU_ALIVE BUS/PERI
++ * gates) is not passing yet, so the first clk_regs read in
++ * register_cmu stalls the fabric. Force the alive gates manual-on
++ * first (alive block is always accessible). */
++static void __init t2s_cmgp_alive_ungate(void)
++{
++	void __iomem *alive = ioremap(0x15800000, 0x3100);
++	u32 v;
++
++	if (!alive)
++		return;
++	v = readl(alive + 0x200c);	/* GATE_CLKCMU_CMGP_BUS */
++	writel(v | (3U << 20), alive + 0x200c);
++	v = readl(alive + 0x2044);	/* GATE_CLKCMU_CMGP_PERI */
++	writel(v | (3U << 20), alive + 0x2044);
++	v = readl(alive + 0x3068);	/* LHS_AXI_C_CMGP QCH */
++	writel((v & ~3U) | 3U, alive + 0x3068);
++	pr_info("t2s-cmgp: alive ungated bus=%08x peri=%08x\n",
++		readl(alive + 0x200c), readl(alive + 0x2044));
++	iounmap(alive);
++}
++
  static int __init exynos2200_cmu_probe(struct platform_device *pdev)
  {
  	const struct samsung_cmu_info *info;
-@@ -3911,6 +3920,8 @@
+@@ -3909,8 +3941,11 @@
+ 	t2s_stage(0x11110001);
+ 	info = of_device_get_match_data(dev);
  	t2s_stage(0x11110002);
++	if (info == &cmgp_cmu_info)
++		t2s_cmgp_alive_ungate();
  	exynos_arm64_register_cmu(dev, dev->of_node, info);
  	t2s_stage(0x11110009);
-+	if (info == &cmgp_cmu_info)
-+		t2s_cmgp_ungate();
++	/* t2s bisect A: ungate call disabled (see s2mpu initcall) */
  
  	return 0;
  }
---- a/include/dt-bindings/clock/samsung,exynos2200-cmu.h
-+++ b/include/dt-bindings/clock/samsung,exynos2200-cmu.h
-@@ -330,6 +330,11 @@
- #define CLK_DOUT_CMGP_USI4			22
- #define CLK_DOUT_CMGP_USI5			23
- #define CLK_DOUT_CMGP_USI6			24
-+/* t2s: Exynos2100 CMGP USI1 gates (clk-exynos2200.c patch 0306) */
-+#define CLK_GOUT_CMGP_USI1_SR			25
-+#define CLK_GOUT_CMGP_USI1_USI_IPCLK	26
-+#define CLK_GOUT_CMGP_USI1_USI_PCLK		27
-+#define CLK_GOUT_CMGP_SYSREG_PCLK		28
- 
- /* CMU_HSI0 */
- #define CLK_MOUT_CLKCMU_HSI0_DPGTC_USER		1

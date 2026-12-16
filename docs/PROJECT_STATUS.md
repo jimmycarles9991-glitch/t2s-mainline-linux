@@ -1110,3 +1110,26 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   ungate call removed first) to find both the v1/v2 boot hang and
   the reliable clocking sequence; capture full register dumps in
   working vs non-working states for diffing.
+- Bisect results: A (cmu_cmgp CCF node only) HANGS at boot -
+  registration itself stalls (probe-time, before ungate). B
+  (alive BUS/PERI pre-ungate in clk probe) built but NOT flashed
+  (user recovered via 590 first). C (initcall + I2C gates + alive
+  PERI gate) hung due to ioremap size bug (0x100 vs offset 0x2044).
+- C2 (#599, fixed ioremap 0x3100, sha c212ee42): boots clean.
+  Master clocking STILL fails fresh-boot baseline (rails on,
+  first transfer times out) despite final register state matching
+  the one successful live session (#593). Tried live on #594/#595/
+  #599: alive peri sel 0-3, alive bus manual, CMU/LHM gates,
+  QCH 0x3010, LHS QCH, I2C gates, OPTION toggles - none reproduce.
+  Successful session had ~30min of accumulated experimental writes
+  (incl. TOP CLK2 gate/QCH) - essential element unidentified,
+  likely a settle/timing or USER-mux-enable element.
+- Sensor: correct rails L5/L9/L15/L16 verified from dtbo. With
+  bus free (reset low): no ACK anywhere. Reset high: transfers
+  time out (sensor holds SCL while booting or IP wedges).
+  MCLK1 (CIS_CLK1) toggling at pin confirmed (sel0 OSC 26MHz,
+  sel1 PLL_SHARED2_D2 ~400MHz undivided - div not in pin path).
+- Phone left on #599 (C2): boots clean, all non-camera hw fine,
+  i2c-1 master dead but harmless (initcall ungates USI1 regs,
+  SW_CONF=I2C; transfers time out). Camera park here pending
+  register-dump diff from a working boot or CCF variant B test.
