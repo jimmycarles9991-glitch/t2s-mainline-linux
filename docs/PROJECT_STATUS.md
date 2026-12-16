@@ -1067,3 +1067,20 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   0307). CCF cmgp registration abandoned (hangs boot for unknown
   reason despite live-readable regs). Built: boot.img sha256
   1ef4a7e3... Awaiting user flash.
+- v3 FLASHED by agent (dd to /dev/sda13, verified, rebooted):
+  BOOTS CLEAN (#593). Initcall ungate ran (USI_CON=0 at 0.068s -
+  QCH clock not yet passing when reset-clear executed).
+- Live bus diagnosis on #593: transfers timed out until
+  USI_OPTION (0x14f200c8) bit0 was 1 (LK default; our mmio test
+  clearing it broke the bus, restoring 0x1 fixed instantly -
+  instant NACK like working i2c-0). Initcall must poll USI_CON
+  until nonzero before clearing reset, and ensure OPTION bit0=1.
+- Sensor power sequence (stock power_seq from module_3j1.dtsi):
+  rails VDDAF2.8/L16=0xd8, VDDA2.95/L11=0xde, VDDIO1.8/L6=0xb0,
+  VDDD1.05/L5=0xa4 (S2MPB02 on i2c-0), rst gpp13-0 (gpiochip44),
+  MCLK1 = CIS_CLK1 (mux 0x101c/div 0x1818/gate 0x2020/QCH 0x3008
+  in CMU_TOP; pin gpg1-1 fn2 - pin toggles when gate forced).
+  Result: rails-on -> bus free (DAT=1); rst_high -> sensor clamps
+  SCL+SDA low indefinitely (all MCLK sel/div combos, >5s);
+  rst_low -> bus free but no ACK at 0x10. Sensor detect still
+  blocked on MCLK-rate/reset semantics. Master side is FIXED.
