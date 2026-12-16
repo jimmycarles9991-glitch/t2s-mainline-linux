@@ -1154,3 +1154,19 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
 - Variant B (alive pre-ungate in clk probe, boot.img sha
   7406524f) built but NEVER flashed/tested.
 - Phone left on #590 (stable), rails off, reset released.
+- GHIDRA (2026-12-16): pulled LK (BL2, base 0x02000000) from phone
+  UFS boot LUN sdb.img; analyzed in Docker Ghidra 11.4.2 headless.
+  LK CMGP init (FUN_02016bdc): bulk-writes MUX table (u8->+0x1000)
+  and DIV table (u16->+0x1800) - USI1 mux=1/div=0, USI0 mux=0 -
+  then PLL_CON USER enables (0x600/610/620 |=0x10) and option reg
+  0xf1000000. All match live LK-leftover state; no extra USI1 step.
+  LK hsi2c init: pinmux CON/PUD, SW_CONF RMW (&0xf8|4), CON=0,
+  timing regs. No clock-gate writes (relies on cmuinit + reset
+  defaults). sdc.img = VDDCALFW clock-name DB (data only).
+  Scripts: reference/bootloader-dumps/DecompileRefs.java etc.
+- Live AUTO-mode test (gates auto + QCH |=3 RMW + SW_CONF RMW
+  verified=4 + CON=0 + rails on): still timeout. SW_CONF writes
+  during gated window are silently LOST (readback 0) - settle
+  delay after QCH enable required before SW_CONF write.
+- Next: framebuffer stage-marker bisect of CCF registration hang
+  (draw progress colors to fb from clk probe; photo on hang).
