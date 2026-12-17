@@ -69,7 +69,18 @@ exists. It runs on the same Exynos 2100 Shannon modem family.
   mailbox consumer in vendor code). Plan: add a small t2s variant
   to exynos-mailbox (or a thin exynos-cp-mbox driver) exposing the
   RX IRQ through the standard mbox framework.
-- M2: `/dev/umts_boot0` - firmware upload from `radio`, boot handshake.
+- M2 (started 2026-12-17): `/dev/umts_boot0` - firmware upload from `radio`,
+  boot handshake.
+  KEY FINDING: CP boot is an EL3 SMC service owned by the secure firmware
+  (harx): SMC_ID 0x82000700 (+ SMC_ID_CLK 0x82001011 gate around it,
+  0=enable 1=disable), modes from modem_prj.h (0 NORMAL, 1 DUMP,
+  2 RE_INIT, 5 REQ_CP_RAM_LOGGING, 7 MANUAL, 11 EXT_BAAW, 12 VSS).
+  HARDWARE-VERIFIED: t2s_cp_smc.ko (kernel/drivers/misc/t2s_cp_smc.c)
+  loaded on #611: clk enable ret=0, mode 5 ret=0 (success),
+  clk disable ret=0. The EL3 CP service is fully usable from mainline.
+  Next: map CP shared memory (cp_shmem cp_rmem/cp_rmem1), fill the
+  shmem header fields (cmsg/srinfo/clk_table/buff_desc/capability,
+  ap2cp_msg/status), load CP firmware from `radio`, then mode 0.
 - M3: shmem IPC channels, `/dev/umts_ipc0`, `/dev/umts_rfs0`.
 - M4: rmnet data path.
 - M5: userspace stack bring-up (rfsd/cpboot/modemd).
