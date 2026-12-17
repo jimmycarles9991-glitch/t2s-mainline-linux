@@ -1175,3 +1175,18 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   nodes removed, hsi2c_40 back to bare v113 direct node, CMU
   header GOUT ids removed). Clean build OK:
   artifacts/boot.img sha256 70af3e56... (kernel 3af50f6f image).
+
+### Poweroff fix (2026-12-17, WORKING - stays off even with cable/charger)
+Root cause: t2s_poweroff handler returned NOTIFY_DONE after PS_HOLD low,
+so PSCI SYSTEM_OFF then reset the SoC ("poweroff just reboots"); the
+PMIC watchdog (WTSR/SMPL) was never cleared and INST_ACOK was set, so
+VBUS-powered PMIC restarted the AP.
+Fix (kernel/drivers/acpm-pmic/t2s_poweroff.c, following nyl
+exynos2400-mainline + stock exynos-reboot.c):
+- clear WTSR/SMPL via ACPM (RTC type 2, reg 0x01, bits 6-7)
+- clear INST_ACOK by default (acok_restart=1 param restores stock)
+- NPU power-gate workaround PMU+0x3b20 bit13, VGPIO TX drain wait
+  PMU+0x0a10 bit22
+- PS_HOLD low (PMU+0x30c bit8) then spin forever (never hand to PSCI)
+Verified on hardware: poweroff stays off both without and WITH the
+USB cable/charger attached (#602+, boot.img 172de1f7).

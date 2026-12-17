@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * t2s_poweroff.c - Galaxy S21+ (Exynos 2100 / S2MPS23) power-off handler
- * Port of downstream exynos_power_off(): PMIC EVT1 off-seq, ACPM STOP, PS_HOLD low.
- * Skipped: NPU/NFC card-mode workaround, EVT0 power_off_wa.
+ * Port of downstream exynos_power_off(): WTSR/SMPL off, PMIC EVT1
+ * off-seq, ACPM STOP, NPU power workaround, VGPIO TX drain, PS_HOLD
+ * low, then spin forever (never hand off to PSCI SYSTEM_OFF - this
+ * firmware resets the SoC instead of powering off, so the phone
+ * "reboots" on poweroff; stock does the same infinite loop).
+ * Skipped: EVT0 power_off_wa.
  */
 #include <linux/types.h>
 #include <linux/debugfs.h>
@@ -26,6 +30,16 @@
 #define S2MPS23_REG_OFF_CTRL3	0xBD
 #define S2MPS23_REG_OFF_CTRL4	0xBE
 #define T2S_ACPM_PROTOCOL_STOP	22
+/* S2MPS23 RTC block (ACPM type 2, same channel as the PMIC) */
+#define S2MPS23_TYPE_RTC	2
+#define S2MP_RTC_REG_WTSR_SMPL	0x01
+#define WTSR_EN_MASK		BIT(6)
+#define SMPL_EN_MASK		BIT(7)
+/* PMU registers from stock exynos-reboot.c / exynos-reset.h */
+#define T2S_PMU_TOP_OUT		0x3b20
+#define T2S_PMU_TOP_OUT_PWRRGTON_NPU	BIT(13)
+#define T2S_PMU_VGPIO_TX_MONITOR	0x0a10
+#define T2S_PMU_VGPIO_TX_MONITOR_TXDONE	BIT(22)
 
 struct t2s_poweroff {
 	struct acpm_handle *acpm;
@@ -125,14 +139,19 @@ static void t2s_dump(const char *tag)
 /* t2s-poweroff-acok: downstream s2mps23_pmic_shutdown() (a platform .shutdown
  * callback, so it runs before exynos_power_off) sets CFG1 bit 2 INST_ACOK_EN
  * on EVT1. Runtime switches (writable, no rebuild needed):
- *   /sys/module/t2s_poweroff/parameters/no_acok    1 = skip the CFG1 write
+ *   /sys/module/t2s_poweroff/parameters/acok_restart 1 = stock charger-mode restart (default 0 = clear INST_ACOK)
  *   /sys/module/t2s_poweroff/parameters/skip_stop  1 = skip the ACPM STOP
  */
 #define S2MPS23_REG_CFG1	0x1B
 #define S2MPS23_INST_ACOK_EN	BIT(2)
 
-static bool no_acok;
-module_param(no_acok, bool, 0644);
+/* acok_restart=0 (default): actively CLEAR INST_ACOK so a charger/USB
+ * VBUS does not immediately power the PMIC back up after PS_HOLD goes
+ * low (the observed "poweroff just reboots" with the USB cable in).
+ * acok_restart=1 restores stock behavior (charger powers back on into
+ * charger mode - we have no charger UI, so it boots the OS). */
+static bool acok_restart;
+module_param(acok_restart, bool, 0644);
 static bool skip_stop;
 module_param(skip_stop, bool, 0644);
 
@@ -142,18 +161,37 @@ static void t2s_set_inst_acok(void)
 	int r1, r2 = 0, r3;
 
 	r1 = pmic_rd(S2MPS23_REG_CFG1, &b);
-	if (!no_acok)
-		r2 = pmic_upd(S2MPS23_REG_CFG1, S2MPS23_INST_ACOK_EN,
-			      S2MPS23_INST_ACOK_EN);
+	/* default: clear the bit so poweroff stays off with VBUS present;
+	 * acok_restart=1 restores stock charger-mode restart */
+	r2 = pmic_upd(S2MPS23_REG_CFG1, acok_restart ? S2MPS23_INST_ACOK_EN : 0,
+		      S2MPS23_INST_ACOK_EN);
 	r3 = pmic_rd(S2MPS23_REG_CFG1, &a);
-	pr_emerg("t2s-poweroff: CFG1(0x1b) %02x -> %02x (rd %d upd %d rd %d) no_acok=%d skip_stop=%d\n",
-		 b, a, r1, r2, r3, no_acok, skip_stop);
+	pr_emerg("t2s-poweroff: CFG1(0x1b) %02x -> %02x (rd %d upd %d rd %d) acok_restart=%d skip_stop=%d\n",
+		 b, a, r1, r2, r3, acok_restart, skip_stop);
+}
+
+/* Clear WTSR/SMPL in the RTC block: the PMIC watchdog resets the SoC if
+ * it is not serviced while we spend seconds in the power-off sequence. */
+static void t2s_clear_wtsr(void)
+{
+	u8 v = 0xee;
+	int r1, r2 = 0;
+
+	r1 = po->acpm->ops->pmic.read_reg(po->acpm, po->acpm_chan,
+					 S2MPS23_TYPE_RTC, S2MP_RTC_REG_WTSR_SMPL,
+					 po->pmic_chan, &v);
+	r2 = po->acpm->ops->pmic.update_reg(po->acpm, po->acpm_chan,
+					   S2MPS23_TYPE_RTC, S2MP_RTC_REG_WTSR_SMPL,
+					   po->pmic_chan, 0,
+					   WTSR_EN_MASK | SMPL_EN_MASK);
+	pr_emerg("t2s-poweroff: WTSR/SMPL %02x (rd %d, clr %d)\n", v, r1, r2);
 }
 
 static int t2s_power_off(struct sys_off_data *data)
 {
 	int ret;
 
+	t2s_clear_wtsr();
 	t2s_dump("before");
 	t2s_set_inst_acok();
 	ret = t2s_pmic_off_seq();
@@ -162,6 +200,33 @@ static int t2s_power_off(struct sys_off_data *data)
 
 	ret = skip_stop ? 0 : t2s_acpm_stop();
 	pr_emerg("t2s-poweroff: acpm stop ret=%d\n", ret);
+
+	/* NPU power-gating workaround (stock exynos-reboot.c): the NPU
+	 * power domain must be off or the PMIC never fully powers down. */
+	{
+		u32 v = 0, w = 0;
+
+		regmap_read(po->pmu, T2S_PMU_TOP_OUT, &v);
+		w = v | T2S_PMU_TOP_OUT_PWRRGTON_NPU;
+		regmap_write(po->pmu, T2S_PMU_TOP_OUT, w);
+		pr_emerg("t2s-poweroff: PMU+0x%x %08x -> %08x\n",
+			 T2S_PMU_TOP_OUT, v, w);
+	}
+
+	/* wait for the VGPIO TX queue to drain */
+	{
+		int i;
+		u32 v = 0;
+
+		for (i = 0; i < 1000; i++) {
+			regmap_read(po->pmu, T2S_PMU_VGPIO_TX_MONITOR, &v);
+			if ((v & T2S_PMU_VGPIO_TX_MONITOR_TXDONE) ==
+			    T2S_PMU_VGPIO_TX_MONITOR_TXDONE)
+				break;
+			udelay(50);
+		}
+		pr_emerg("t2s-poweroff: VGPIO TX done tries=%d (%08x)\n", i, v);
+	}
 
 	udelay(200);
 	{
@@ -173,8 +238,13 @@ static int t2s_power_off(struct sys_off_data *data)
 		pr_emerg("t2s-poweroff: PS_HOLD low, PMU+0x%x %08x -> %08x\n", po->sd_off, a, b);
 	}
 
-	mdelay(3000);
-	pr_emerg("t2s-poweroff: still alive?!\n");
+	/* Never return: if PS_HOLD did not cut power, returning lets the
+	 * PSCI SYSTEM_OFF handler reset the SoC (observed reboot). Stock
+	 * spins here forever too ("Should not reach here!"). */
+	for (;;) {
+		mdelay(1000);
+		pr_emerg("t2s-poweroff: still alive?!\n");
+	}
 	return NOTIFY_DONE;
 }
 
