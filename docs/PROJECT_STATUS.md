@@ -1219,3 +1219,7 @@ Findings (LK sdb.img decompiled in Ghidra + two controlled boots):
   initramfs-charge.list, CHARGE_MODE build support removed. The
   121usb image remains the boot image and poweroff stays off
   (with or without cable) via the t2s_poweroff fix.
+- docs/PARTITIONS.md added: full sda/sdb-sde partition map, ALLOWED
+  (sda13 boot, sda31 cache), NEVER TOUCH (efs/sec_efs, keys, bootloader
+  LUNs, optics...), and the rules learned from the optics mistake
+  (0-based GPT vs 1-based sdaN, always check PARTLABEL+size first).
