@@ -92,8 +92,22 @@ exists. It runs on the same Exynos 2100 Shannon modem family.
   words zeroed. VERIFIED on #611: readback table[0x60]=0xc0.
   Repeated mode-5 SMC returns 0x10 = CP_ALREADY_ENABLE_CPMEM_ON
   (stateful EL3 service; benign).
-  Next: parse CP firmware from `radio` (sda16), load into BTL/CP,
-  then mode 0 with param2 = CP base + bl_size, param3 = CP base.
+  CP FIRMWARE (radio sda16, read-only TOC decoded 2026-12-17):
+    TOC header (6 entries) + entries: BOOT (bl, size 0x3b3c), MAIN
+    (~64 MiB), VSS, NV, OFFSET, INFO - each with CP-view offset,
+    size, CRC and id.
+  COMPLETE BOOT FLOW (stock, now fully mapped):
+    1. userspace cpboot parses the TOC and pushes chunks via
+       IOCTL_LOAD_CP_IMAGE (struct cp_image{binary,size,m_offset,
+       len,mode}) - kernel copies them into SHMEM_CP
+       (link_load_cp_image, link_device.c:2362).
+    2. IOCTL_START_CP_BOOTLOADER(NORMAL) -> start_normal_boot ->
+       EL3 SMC mode 0, param2 = CP base + bl_size, param3 = CP base.
+    3. EL3 verifies the signature, powers the CP, releases reset.
+    4. CP handshake over SBI status; IOCTL_COMPLETE_NORMAL_BOOTUP.
+  Next: implement the minimal version in t2s_cp_smc (map SHMEM_CP,
+  copy BOOT+MAIN from radio, SMC mode 0) and observe the CP come
+  alive - the CP has its own power domain, so AP risk stays low.
 - M3: shmem IPC channels, `/dev/umts_ipc0`, `/dev/umts_rfs0`.
 - M4: rmnet data path.
 - M5: userspace stack bring-up (rfsd/cpboot/modemd).
