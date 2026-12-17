@@ -1223,3 +1223,8 @@ Findings (LK sdb.img decompiled in Ghidra + two controlled boots):
   (sda13 boot, sda31 cache), NEVER TOUCH (efs/sec_efs, keys, bootloader
   LUNs, optics...), and the rules learned from the optics mistake
   (0-based GPT vs 1-based sdaN, always check PARTLABEL+size first).
+- Modem M2 progress (2026-12-17): EL3 CP boot SMC verified from
+  mainline (mode 5 ret=0; second call 0x10=ALREADY_ENABLE_CPMEM_ON),
+  CP shmem region map extracted, IPC header init ported+verified
+  (table[0x60]=0xc0). Module: kernel/drivers/misc/t2s_cp_smc.c
+  (loadable, does not touch boot image). Details in docs/MODEM.md.

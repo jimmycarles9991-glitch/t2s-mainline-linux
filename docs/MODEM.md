@@ -78,9 +78,22 @@ exists. It runs on the same Exynos 2100 Shannon modem family.
   HARDWARE-VERIFIED: t2s_cp_smc.ko (kernel/drivers/misc/t2s_cp_smc.c)
   loaded on #611: clk enable ret=0, mode 5 ret=0 (success),
   clk disable ret=0. The EL3 CP service is fully usable from mainline.
-  Next: map CP shared memory (cp_shmem cp_rmem/cp_rmem1), fill the
-  shmem header fields (cmsg/srinfo/clk_table/buff_desc/capability,
-  ap2cp_msg/status), load CP firmware from `radio`, then mode 0.
+  SHMEM MAP (from Android live DT cp_shmem/regions):
+    rmem0 = 0x8_80000000 (216 MiB): CP idx0 off 0 208MiB,
+                                   VSS idx1 off 208Mi 8MiB
+    rmem1 = 0x8_90000000 (160 MiB): IPC idx3 off 0 8MiB,
+                                   PKTPROC idx6 off 8Mi 16MiB,
+                                   PKTPROC_UL idx7 off 24Mi 16MiB,
+                                   L2B idx2 off 40Mi 86MiB,
+                                   BTL idx5 off 126Mi 32MiB
+  IPC header init ported (t2s_cp_shmem_init in t2s_cp_smc.c) exactly per
+  stock link_device.c: offset table +0x60..0x70 = cmsg 0xc0, srinfo
+  0x300, clk_table 0x200, buff_desc 0xc00, capability 0xa0; capability
+  words zeroed. VERIFIED on #611: readback table[0x60]=0xc0.
+  Repeated mode-5 SMC returns 0x10 = CP_ALREADY_ENABLE_CPMEM_ON
+  (stateful EL3 service; benign).
+  Next: parse CP firmware from `radio` (sda16), load into BTL/CP,
+  then mode 0 with param2 = CP base + bl_size, param3 = CP base.
 - M3: shmem IPC channels, `/dev/umts_ipc0`, `/dev/umts_rfs0`.
 - M4: rmnet data path.
 - M5: userspace stack bring-up (rfsd/cpboot/modemd).
