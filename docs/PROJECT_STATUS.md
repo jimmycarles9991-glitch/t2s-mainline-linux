@@ -1190,3 +1190,22 @@ exynos2400-mainline + stock exynos-reboot.c):
 - PS_HOLD low (PMU+0x30c bit8) then spin forever (never hand to PSCI)
 Verified on hardware: poweroff stays off both without and WITH the
 USB cable/charger attached (#602+, boot.img 172de1f7).
+### Charger-insertion boot analysis (2026-12-17)
+Question: plugging a charger into the powered-off phone boots the OS
+(big charging icon = LK drawLPM UI, then normal boot). Desired: charge
+without booting the OS.
+Findings (LK sdb.img decompiled in Ghidra + two controlled boots):
+- LK sbl_set_bootargs (FUN_02144a20) appends "androidboot.mode=charger"
+  + "sec_mparam.lpcharge=1" ONLY when its internal charger flag
+  (_DAT_02cd44ec bit18) is set; gated by battery temp check.
+- Those args never reach our kernel in ANY observed boot (our DT
+  /chosen/bootargs arrives untouched; LK does not modify it).
+- Controlled test: Boot A (charger re-insert while off) vs Boot B
+  (power key, cable in): PMIC PWRONSRC/STATUS identical (06/da:cc),
+  cmdline identical - no kernel-readable discriminator found.
+- LK LPM logic (strings): enters LPM for "chargable jig"; does NOT
+  for normal/pin/WTSR/SMPL resets or Knox auto-start. With a healthy
+  battery LK boots normally (same as stock boots Android).
+- Conclusion: cannot reliably detect charger-boot in the kernel with
+  current data. Options: (a) accept (charging while off works fine),
+  (b) marker-file heuristic from our poweroff driver, (c) more LK RE.
