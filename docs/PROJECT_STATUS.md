@@ -1209,3 +1209,13 @@ Findings (LK sdb.img decompiled in Ghidra + two controlled boots):
 - Conclusion: cannot reliably detect charger-boot in the kernel with
   current data. Options: (a) accept (charging while off works fine),
   (b) marker-file heuristic from our poweroff driver, (c) more LK RE.
+- 2026-12-17 charge-menu experiment (abandoned): built a separate
+  minimal charge initramfs image (chargeui.c: One UI-style charge
+  screen + boot menu writing android/linux images from cache to
+  sda13). It booted and the menu flow worked, but the boot console
+  was verbose and touch was unusable (touch reports raw 0-4095
+  units; row math assumed pixels). User decision: drop the idea.
+  Reverted: rootfs/chargeui.c, charge-init.sh,
+  initramfs-charge.list, CHARGE_MODE build support removed. The
+  121usb image remains the boot image and poweroff stays off
+  (with or without cable) via the t2s_poweroff fix.
