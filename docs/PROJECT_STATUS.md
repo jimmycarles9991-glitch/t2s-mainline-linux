@@ -1170,3 +1170,8 @@ GET_TARGET returns ISO14443A target, 0 PLL-unlock NTFs.
   delay after QCH enable required before SW_CONF write.
 - Next: framebuffer stage-marker bisect of CCF registration hang
   (draw progress colors to fb from clk probe; photo on hang).
+- 2026-12-17: FULL REVERT to pre-hang baseline (patches 0306/
+  0307/0308 reverse-applied and deleted, cmu_cmgp + sysreg DTS
+  nodes removed, hsi2c_40 back to bare v113 direct node, CMU
+  header GOUT ids removed). Clean build OK:
+  artifacts/boot.img sha256 70af3e56... (kernel 3af50f6f image).

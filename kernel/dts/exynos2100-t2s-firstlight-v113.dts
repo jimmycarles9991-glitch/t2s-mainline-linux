@@ -2227,10 +2227,6 @@ tsp_attn_irq: tsp-attn-irq {
 			status = "okay";
 		};
 	};
-	/* v114: front S5K3J1 bus, direct node (590 form). The CMGP
-	 * USI1 ungate + SW_CONF=I2C sequence runs in a subsys_initcall
-	 * in exynos-s2mpu.c (t2s_cmgp_usi1_ungate_init) - the CCF
-	 * cmu_cmgp registration + USI wrapper variants hung the boot. */
 	hsi2c_40: i2c@14f20000 {
 		compatible = "samsung,exynosautov9-hsi2c";
 		reg = <0x0 0x14f20000 0x0 0x1000>;
