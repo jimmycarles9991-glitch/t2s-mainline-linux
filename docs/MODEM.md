@@ -51,11 +51,19 @@ exists. It runs on the same Exynos 2100 Shannon modem family.
   +0x3200 CP_CONFIGURATION=0x1, +0x3204 CP_STATUS=0x1,
   +0x3208 CP_STATES=0x10, +0x320c CP_OPTION=0x0,
   +0x3210 CP_CTRL_NS=0x0, +0x3220 CP_OUT=0x60, +0x3224 CP_IN=0x0.
-  OPEN: the CP power/reset GPIOs (gpio_ap2cp_nreset_n, cp_pwr_on,
-  cp2ap_phone_active, ...) are parsed by modem_ctrl_s5100.c but are
-  NOT in any DT dump we have locally. Retrieval plan: boot the stock
-  Android image once and read /sys/kernel/debug/gpio + the modem
-  node from /sys/firmware/devicetree (read-only).
+  RESOLVED (from Android's live DT via adb+su, 2026-12-17): there are
+  no CP power/reset GPIOs on t2s - CP control is mailbox-based:
+  - cp_mailbox: reg 0x15940000 (0x200), 10 shared regs at +0x100,
+    use_sw_reset_reg=0, IRQs SPI 11, 12, 13 (level high)
+  - cpif: ap2cp_cfg_addr 0x14020000, RESET_REQ/CP_ACTIVE IRQs
+    SPI 476/477
+  - cp_shmem: memory-region = <cp_rmem, cp_rmem1> (cp_rmem1 at
+    0x8_90000000, 160 MiB)
+  Full property dump saved: reference/stock-device-tree/android-live/
+  modem-dt-dump.txt
+  Mainline exynos-mailbox only has gs101/exynos850 compatibles; the
+  CP mailbox (vendor mcu_ipc.c) will need a port or a compatible
+  match after comparing register layouts.
 - M2: `/dev/umts_boot0` - firmware upload from `radio`, boot handshake.
 - M3: shmem IPC channels, `/dev/umts_ipc0`, `/dev/umts_rfs0`.
 - M4: rmnet data path.
