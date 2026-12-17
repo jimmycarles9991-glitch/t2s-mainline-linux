@@ -61,9 +61,14 @@ exists. It runs on the same Exynos 2100 Shannon modem family.
     0x8_90000000, 160 MiB)
   Full property dump saved: reference/stock-device-tree/android-live/
   modem-dt-dump.txt
-  Mainline exynos-mailbox only has gs101/exynos850 compatibles; the
-  CP mailbox (vendor mcu_ipc.c) will need a port or a compatible
-  match after comparing register layouts.
+  Mailbox comparison (mcu_ipc.c vs mainline exynos-mailbox.c):
+  vendor INTGR0 @0x8 matches the exynos850 variant's doorbell, but
+  the vendor block also has INTCR0 0xc / INTMR0 0x10 / INTSR0 0x14 /
+  INTMSR0 0x18 and RX interrupts, while mainline's driver is
+  polling/doorbell-only (mask at 0x24 for 850, IRQs handled by the
+  mailbox consumer in vendor code). Plan: add a small t2s variant
+  to exynos-mailbox (or a thin exynos-cp-mbox driver) exposing the
+  RX IRQ through the standard mbox framework.
 - M2: `/dev/umts_boot0` - firmware upload from `radio`, boot handshake.
 - M3: shmem IPC channels, `/dev/umts_ipc0`, `/dev/umts_rfs0`.
 - M4: rmnet data path.
