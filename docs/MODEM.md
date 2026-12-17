@@ -1,0 +1,71 @@
+# Modem (CP) bring-up on t2s - survey and plan
+
+Status: M0 survey (2026-12-17). Nothing written to CP hardware yet.
+
+## What the modem stack is
+
+Exynos 2100 has a Shannon CP (S5123) that runs its own firmware. The AP
+only talks to it through shared memory + mailbox interrupts:
+
+- AP2CP config/status SRAM: `0x14020000` (SBI status bits, mailboxes,
+  kernel time, capability - see the stock `cpif` DT node)
+- CP shared memory (DRAM): `cp_rmem1` = `0x8_90000000`, 160 MiB
+  (pktproc queues, boot upload region)
+- Mailbox IRQs: GIC SPI 476 (RESET_REQ), 477 (CP_ACTIVE)
+- CP firmware lives in the `radio` partition (sda16); CP-side NV/EFS
+  is `cpefs` on sdd1
+- The CP is connected over PCIe (`s51xx_pcie` in stock cpif)
+
+## Kernel interfaces the userspace stack needs
+
+From PhialsBasement/s21-modem (p3s, Exynos 2100, downstream kernel):
+
+- `/dev/umts_boot0` - CP boot device (firmware upload + boot handshake)
+- `/dev/umts_ipc0` - IPC 4.1 channels to CP
+- `/dev/umts_rfs0` - NV/RFS server
+- `rmnet*` netdevs - mobile data
+
+Their userspace (`rfsd.py`, `cpboot.py`, `modemd.py`, `mm_bridge.py`,
+`ims_agent.py`) is device-agnostic enough to reuse once the kernel side
+exists. It runs on the same Exynos 2100 Shannon modem family.
+
+## Stock source map (reference/samsung-stock-kernel)
+
+- `drivers/soc/samsung/cpif/` - ~26k lines:
+  - `cp_btl.c` - boot device (fw upload, `/dev/umts_boot0`)
+  - `modem_main.c`, `modem_utils.c`, `modem_variation.c` - glue
+  - `ipc_io_device.c`, `modem_io_device.c` - char devices
+  - `shm_ipc.c`, `link_device_memory*.c`, `link_rx/tx_pktproc.c` - shmem rings
+  - `s51xx_pcie.c` - CP PCIe link
+  - `modem_ctrl_s5100.c`, `modem_ctrl_s5000ap.c` - CP power/reset control
+- PMU CP block registers (exynos9630 code path shows the layout):
+  `0x3200` CP_CONFIGURATION, `0x3204` CP_STATUS, `0x3220` CP_OUT,
+  `0x3224` CP_IN, `0x3240..` CP_INT_* - exact offsets for 2100 TBD
+- Stock DT `cpif` node holds the whole SBI/mailbox/shmem layout.
+
+## Milestones
+
+- M0 survey - DONE (this doc)
+- M1 (in progress): CP power/clock/reset bring-up.
+  Read-only PMU CP block captured on #604 (2026-12-17):
+  +0x3200 CP_CONFIGURATION=0x1, +0x3204 CP_STATUS=0x1,
+  +0x3208 CP_STATES=0x10, +0x320c CP_OPTION=0x0,
+  +0x3210 CP_CTRL_NS=0x0, +0x3220 CP_OUT=0x60, +0x3224 CP_IN=0x0.
+  OPEN: the CP power/reset GPIOs (gpio_ap2cp_nreset_n, cp_pwr_on,
+  cp2ap_phone_active, ...) are parsed by modem_ctrl_s5100.c but are
+  NOT in any DT dump we have locally. Retrieval plan: boot the stock
+  Android image once and read /sys/kernel/debug/gpio + the modem
+  node from /sys/firmware/devicetree (read-only).
+- M2: `/dev/umts_boot0` - firmware upload from `radio`, boot handshake.
+- M3: shmem IPC channels, `/dev/umts_ipc0`, `/dev/umts_rfs0`.
+- M4: rmnet data path.
+- M5: userspace stack bring-up (rfsd/cpboot/modemd).
+- M6: IMS/VoLTE (s21-modem's ims_agent).
+
+## Safety rules
+
+- Never write a register unless the value/sequence comes from stock
+  source or a live stock trace.
+- Keep unrelated PMU blocks untouched (the 0x14e22000 lesson).
+- The phone must keep booting Linux after every step; no CP change
+  may touch the AP power/reset path.
