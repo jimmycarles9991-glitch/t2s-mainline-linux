@@ -8,6 +8,7 @@ ccflags-y += -I$(srctree)/drivers/misc/tzdev/include
 ccflags-y += -I$(srctree)/drivers/misc/tzdev
 
 ccflags-$(CONFIG_TZDEV_DEPLOY_TZAR) += -D"_STR(s)=\#s" -D"KBUILD_SRC=_STR($(KBUILD_SRC))"
+ccflags-$(CONFIG_TZDEV_DEPLOY_TZAR) += -Wa,-I$(srctree)
 
 # Core
 tzdev-y						+= core/cdev.o

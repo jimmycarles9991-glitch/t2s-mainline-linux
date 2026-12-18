@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Samsung CP interface driver ("cpif"), out-of-tree port for the
+# Galaxy S21 Ultra (SM-G998B, Exynos 2100 + Shannon S5123).
+# One module: p3s_cpif.ko
+
+obj-m := p3s_cpif.o
+
+p3s_cpif-y := p3s_main.o p3s_board.o p3s_cal_cp.o
+p3s_cpif-y += mcu_ipc.o shm_ipc.o
+p3s_cpif-y += modem_main.o modem_ctrl.o modem_ctrl_s5000ap.o
+p3s_cpif-y += modem_io_device.o ipc_io_device.o bootdump_io_device.o net_io_device.o
+p3s_cpif-y += modem_utils.o
+p3s_cpif-y += link_device.o link_device_memory_flow_control.o
+p3s_cpif-y += link_device_memory_debug.o link_device_memory_snapshot.o
+p3s_cpif-y += link_device_memory_sbd.o link_device_memory_legacy.o
+p3s_cpif-y += link_rx_pktproc.o
+
+ccflags-y += -I$(src) -I$(src)/include
