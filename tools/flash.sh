@@ -1,14 +1,19 @@
 #!/bin/bash
-# go2.sh: flash boot-mainline32gpu.img from Android (adb+su+dd), reboot, bring up the USB NIC on this PC (10.21.0.1/24),
-# wait for sshd (root boots from rootfs.img by itself - no pushroot), NAT internet over USB, install pacman packages.
-#   ./go2.sh                 flash + reboot + wait + NAT + pacman
-#   SKIP_FLASH=1 ./go2.sh    phone already running Linux: only NIC + NAT + ssh + pacman
-#   IMG=... BOOTDEV=... UPLINK=... override the defaults
+# flash.sh: flash a boot image from Android (adb+su+dd), reboot into Linux, bring up the USB NIC on this PC
+# (10.21.0.1/24), wait for sshd (root boots from rootfs.img by itself - no pushroot), NAT internet over USB,
+# install pacman packages.
+#   ./tools/flash.sh                 flash the newest artifacts/boot-mainline*.img + reboot + wait + NAT + pacman
+#   SKIP_FLASH=1 ./tools/flash.sh    phone already running Linux: only NIC + NAT + ssh + pacman
+#   IMG=... BOOTDEV=... UPLINK=...   override the defaults
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT" || exit 1
-IMG=${IMG:-artifacts/boot-mainline119probe.img}
+if [ -z "${IMG:-}" ]; then
+  IMG=$(ls -t artifacts/boot-mainline*.img 2>/dev/null | head -1)
+  [ -n "$IMG" ] || { echo "no boot image in artifacts/ - build one first (./tools/build.sh) or set IMG=..."; exit 1; }
+fi
 BOOTDEV=${BOOTDEV:-/dev/block/by-name/boot}
 UPLINK=${UPLINK:-$(ip route show default | awk '{print $5; exit}')}
+[ -n "$UPLINK" ] || { echo "no default route - set UPLINK=<interface>"; exit 1; }
 H=root@10.21.0.2; S=/tmp/s21.sock
 OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 SSH="ssh $OPTS -o ControlPath=$S"

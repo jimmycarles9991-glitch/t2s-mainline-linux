@@ -1,8 +1,8 @@
 # Build and flash
 
 The reproducible path from this repo to a flashed phone. `tools/build.sh`
-(step78, v119) is the single cumulative build script; its header comment is
-the full per-version changelog.
+(v127) is the single cumulative build script; its header comment is the full
+per-version changelog.
 
 ## 1. Get the base tree
 
@@ -17,10 +17,10 @@ if missing (stable tree from git.kernel.org) and then:
    UFS host to `drivers/ufs/host/`),
 3. merges `kernel/config/t2s.fragment` plus the per-version fragments in
    `kernel/config/` with `scripts/kconfig/merge_config.sh`,
-4. builds `Image` and compiles `kernel/dts/exynos2100-t2s-firstlight-v112.dts`
+4. builds `Image` and compiles `kernel/dts/exynos2100-t2s-firstlight-v127.dts`
    to a DTB,
 5. packs kernel + DTB into a stock boot image with `bootloader/pack.py`
-   (the s21stub method) → `artifacts/boot-mainline119probe.img`.
+   (the s21stub method) → `artifacts/boot-mainline127lights.img`.
 
 All remaining in-tree bring-up edits are captured in
 `kernel/patches/0100-t2s-intree.patch` (ABOX audio, sensorhub, sec_input
@@ -56,7 +56,7 @@ image, generated `init`/`busybox`/`rootfs.sh` for the initramfs).
 ## 3. Flash
 
 ```sh
-./tools/flash.sh                      # flashes artifacts/boot-mainline119probe.img
+./tools/flash.sh                      # flashes the newest artifacts/boot-mainline*.img
 IMG=artifacts/boot-mainline87kexec.img ./tools/flash.sh   # kexec-safe fallback (1 CPU, no DRM)
 SKIP_FLASH=1 ./tools/flash.sh         # phone already running Linux: NIC + NAT + ssh only
 ```
@@ -75,9 +75,16 @@ Known-good fallbacks kept in `artifacts/`: `boot-mainline87kexec.img`
 On a fresh flash the initramfs waits for the Arch Linux ARM tarball:
 
 ```sh
-./tools/pushroot.sh   # streams the tarball to the phone over USB staging (needs ~/Downloads/ArchLinuxARM-aarch64-latest.tar.gz)
+./tools/pushroot.sh   # streams the tarball to the phone over USB staging
+                      # (default ~/Downloads/ArchLinuxARM-aarch64-latest.tar.gz;
+                      #  pass a path or set TAR= to use another file)
 ```
 
-After that the rootfs boots by itself. Recovery if ssh never comes up: the
-phone is reachable over the USB ACM serial console and the USB NIC
-(`root@10.21.0.2`); reflash a fallback image with `tools/flash.sh`.
+The script waits for the phone's USB NIC, streams the tarball once to
+`10.21.0.2:2324` (the receiver is a one-shot `nc`, so a failed stream is never
+blindly retried), waits for sshd, then installs the optional payloads
+(Mesa G78, nvtop, kernel modules, NFC daemon, TEE runtime). On failure it
+dumps `/rootfs.log` over the initramfs monitor on port 2323.
+
+After that the rootfs boots by itself. If anything goes wrong, see
+[`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).

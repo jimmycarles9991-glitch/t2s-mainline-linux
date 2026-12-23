@@ -238,7 +238,8 @@ tree, merges `kernel/config/*.fragment`, and builds `Image` plus the DTB from
 ```
 docs/                  Write-ups: PROJECT_STATUS.md, MODEM.md, AUDIO_STATUS.md,
                        DP_OUT.md, FINGERPRINT.md, PARTITIONS.md,
-                       S21_Exynos2100.md, build-and-flash.md, screenshots/
+                       TROUBLESHOOTING.md, S21_Exynos2100.md,
+                       build-and-flash.md, screenshots/
 kernel/
   patches/             Kernel deltas applied by the build: 0001-0005 small fixes,
                        0100-t2s-intree.patch (the working-tree delta)
@@ -267,6 +268,10 @@ Only ever write the `boot` partition. Writing S-Boot, PIT, modem or efs will
 brick the device. Never publish efs, sec_efs or IMEI data. Access is over USB
 (`usb0` and serial), so keep it unmanaged &mdash; a bad rootfs or Wi-Fi change
 must never lock you out.
+
+If something breaks, [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) has
+the common failure modes (no USB NIC, rootfs push, GPU/rendering, resets,
+modules, modem, recovery to Android) and where to get logs.
 
 ## Firmware
 
