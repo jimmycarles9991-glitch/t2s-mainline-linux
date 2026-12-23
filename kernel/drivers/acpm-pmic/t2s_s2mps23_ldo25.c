@@ -58,8 +58,18 @@ static int t2s_ldo25_update_bits(struct t2s_ldo25 *l, u8 mask, u8 val)
 static int t2s_ldo25_enable(struct regulator_dev *rdev)
 {
 	struct t2s_ldo25 *l = rdev_get_drvdata(rdev);
+	const struct acpm_pmic_ops *o = &l->acpm->ops->pmic;
+	u8 v = 0;
+	int ret;
 
-	return t2s_ldo25_update_bits(l, LDO25_ENABLE_MASK, LDO25_ENABLE_MASK);
+	ret = t2s_ldo25_update_bits(l, LDO25_ENABLE_MASK, LDO25_ENABLE_MASK);
+	if (!ret) {
+		ret = o->read_reg(l->acpm, l->acpm_chan, l->pmic_type,
+				  l->ctrl_reg, l->pmic_chan, &v);
+		dev_info(&rdev->dev, "ctrl 0x%02x enable readback 0x%02x\n",
+			 l->ctrl_reg, v);
+	}
+	return ret;
 }
 
 static int t2s_ldo25_disable(struct regulator_dev *rdev)
@@ -138,6 +148,18 @@ static const struct regulator_desc t2s_ldo26_desc = {
 	.enable_time = 1000,
 };
 
+static const struct regulator_desc t2s_ldo20_desc = {
+	.name = "vdd_ldo20s",
+	.of_match = "vdd-ldo20s",
+	.ops = &t2s_ldo25_ops,
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.min_uV = LDO25_MIN_UV,
+	.uV_step = LDO25_STEP_UV,
+	.n_voltages = LDO25_N_VOLTAGES,
+	.enable_time = 1000,
+};
+
 static const struct regulator_desc t2s_ldo25_desc = {
 	.name = "vdd_mcu_1p8",
 	.of_match = "vdd-mcu-1p8",
@@ -188,6 +210,7 @@ static int t2s_ldo25_probe(struct platform_device *pdev)
 	config.driver_data = l;
 
 	rdev = devm_regulator_register(dev,
+			l->ctrl_reg == 0x58 ? &t2s_ldo20_desc :
 			l->ctrl_reg == 0x5c ? &t2s_ldo24_desc :
 			l->ctrl_reg == 0x5e ? &t2s_ldo26_desc : &t2s_ldo25_desc,
 			&config);
@@ -201,6 +224,7 @@ static int t2s_ldo25_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id t2s_ldo25_of_match[] = {
+	{ .compatible = "t2s,s2mps23-ldo20", .data = (void *)(uintptr_t)0x58 },
 	{ .compatible = "t2s,s2mps23-ldo24", .data = (void *)(uintptr_t)0x5c },
 	{ .compatible = "t2s,s2mps23-ldo25", .data = (void *)(uintptr_t)0x5d },
 	{ .compatible = "t2s,s2mps23-ldo26", .data = (void *)(uintptr_t)0x5e },

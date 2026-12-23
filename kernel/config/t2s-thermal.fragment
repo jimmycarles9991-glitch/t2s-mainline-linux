@@ -1,2 +1,10 @@
 # Thermal core + zones (ACPM TMU in t2s_acpm_rtc.c)
 CONFIG_THERMAL=y
+# v125: mainline thermal management (trips + cooling maps in DTS v125)
+CONFIG_CPU_THERMAL=y
+CONFIG_CPU_FREQ_THERMAL=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_THERMAL_WRITABLE_TRIPS=y
+# v127: hwmon core so the TMU g3d zone can be bridged for nvtop/sensors
+CONFIG_HWMON=y
+CONFIG_T2S_TZ_HWMON=m

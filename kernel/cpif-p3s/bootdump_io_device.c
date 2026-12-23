@@ -31,6 +31,104 @@
 
 #include "modem_prj.h"
 #include "modem_utils.h"
+#include "link_device_memory.h"
+
+/*
+ * CP log dump (ported from the stock modem_dump.c): copy a shared-memory
+ * region into the io_device RX queue so userspace can read the CP log.
+ * The vendor struct cp_log_dump selects the region.
+ */
+static int save_log_dump(struct io_device *iod, struct link_device *ld,
+			 u8 __iomem *base, size_t size)
+{
+	struct sk_buff *skb = NULL;
+	size_t alloc_size = 0xE00;
+	size_t copied = 0;
+	int ret = 0;
+
+	if (!base || !size) {
+		mif_err("invalid dump region (base %p size %zu)\n", base, size);
+		return -EINVAL;
+	}
+
+	while (copied < size) {
+		if (size - copied < alloc_size)
+			alloc_size = size - copied;
+
+		skb = alloc_skb(alloc_size, GFP_KERNEL);
+		if (!skb) {
+			skb_queue_purge(&iod->sk_rx_q);
+			mif_err("alloc_skb() error\n");
+			return -ENOMEM;
+		}
+
+		memcpy_fromio(skb_put(skb, alloc_size), base + copied, alloc_size);
+		copied += alloc_size;
+
+		skbpriv(skb)->iod = iod;
+		skbpriv(skb)->ld = ld;
+		skbpriv(skb)->lnk_hdr = false;
+		skbpriv(skb)->sipc_ch = iod->ch;
+		skbpriv(skb)->napi = NULL;
+
+		ret = iod->recv_skb_single(iod, ld, skb);
+		if (unlikely(ret < 0)) {
+			mif_err_limited("%s: recv_skb fail (%d)\n", iod->name, ret);
+			dev_kfree_skb_any(skb);
+			return ret;
+		}
+	}
+
+	mif_info("Complete:%zu bytes\n", copied);
+	return 0;
+}
+
+static int cp_get_log_dump(struct io_device *iod, struct link_device *ld,
+			   unsigned long arg)
+{
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	void __user *uarg = (void __user *)arg;
+	struct cp_log_dump log_dump;
+	u8 __iomem *base = NULL;
+	u32 size = 0;
+	int ret;
+
+	ret = copy_from_user(&log_dump, uarg, sizeof(log_dump));
+	if (ret) {
+		mif_err("copy_from_user() error:%d\n", ret);
+		return ret;
+	}
+	log_dump.name[sizeof(log_dump.name) - 1] = '\0';
+	mif_info("%s log name:%s index:%d\n", iod->name, log_dump.name, log_dump.idx);
+
+	switch (log_dump.idx) {
+	case LOG_IDX_SHMEM:
+		base = mld->base;
+		size = mld->size;
+		break;
+	case LOG_IDX_ACPM:
+		base = mld->acpm_base;
+		size = mld->acpm_size;
+		break;
+	case LOG_IDX_L2B:
+		/*
+		 * L2B lives in the CP shared region; map it through the same
+		 * WC memremap path as the other shmem regions, copy, unmap.
+		 */
+		size = cp_shmem_get_size(0, SHMEM_L2B);
+		base = cp_shmem_get_nc_region(cp_shmem_get_base(0, SHMEM_L2B), size);
+		if (!base)
+			return -ENOMEM;
+		ret = save_log_dump(iod, ld, base, size);
+		cp_shmem_release_nc_region(base);
+		return ret;
+	default:
+		mif_err("%s: log index %d not supported\n", iod->name, log_dump.idx);
+		return -EOPNOTSUPP;
+	}
+
+	return save_log_dump(iod, ld, base, size);
+}
 
 static int bootdump_open(struct inode *inode, struct file *filp)
 {
@@ -369,9 +467,7 @@ static long bootdump_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
 		return -EPERM;
 
 	case IOCTL_GET_LOG_DUMP:
-		/* Vendor: cp_get_log_dump() (dump collection, not ported) */
-		mif_info("%s: IOCTL_GET_LOG_DUMP not supported\n", iod->name);
-		return -EOPNOTSUPP;
+		return cp_get_log_dump(iod, ld, arg);
 
 	case IOCTL_GET_CP_CRASH_REASON:
 		if (!ld->get_cp_crash_reason) {

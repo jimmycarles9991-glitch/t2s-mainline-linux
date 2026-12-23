@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Power key daemon for t2s: Power+VolumeDown = instant full-screen screenshot.
+
+Reads the input devices (no grab), and on the chord injects <Shift>Print through
+a virtual uinput keyboard, which is GNOME's "screenshot" shortcut. Power alone
+(short press) still suspends, as logind did before; logind's HandlePowerKey is
+set to ignore so the chord does not also suspend the phone.
+
+Runs as a systemd --user service (needs input group for /dev/input and /dev/uinput).
+"""
+import fcntl
+import glob
+import os
+import select
+import struct
+import subprocess
+import time
+
+EV_KEY = 1
+EV_SYN = 0
+KEY_VOLUMEDOWN = 114
+KEY_POWER = 116
+KEY_LEFTSHIFT = 42
+KEY_SYSRQ = 99
+
+EVENT_FMT = "llHHi"
+EVENT_SIZE = struct.calcsize(EVENT_FMT)
+
+UINPUT_PATH = "/dev/uinput"
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_DEV_SETUP = 0x405C5503
+UI_DEV_CREATE = 0x5501
+UI_DEV_DESTROY = 0x5502
+
+COMBO_WINDOW_S = 0.5     # both keys down within this window
+SHORT_PRESS_S = 2.0      # power released faster than this suspends
+
+
+def log(msg):
+    print(time.strftime("%T"), msg, flush=True)
+
+
+class VirtualKeyboard:
+    """Minimal uinput keyboard that exists for the daemon's lifetime."""
+
+    def __init__(self):
+        self.fd = os.open(UINPUT_PATH, os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+        for key in (KEY_LEFTSHIFT, KEY_SYSRQ):
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, key)
+        # struct uinput_setup: input_id { u16 bustype, vendor, product, version }, name[80], u32 ff_max
+        setup = struct.pack("<HHHH80sI", 0x03, 0x1209, 0x0001, 1, b"t2s powerkey", 0)
+        fcntl.ioctl(self.fd, UI_DEV_SETUP, setup)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        time.sleep(0.2)   # let the compositor pick the device up
+        log("virtual keyboard created")
+
+    def _emit(self, code, value):
+        ev = struct.pack(EVENT_FMT, 0, 0, EV_KEY, code, value)
+        os.write(self.fd, ev)
+        os.write(self.fd, struct.pack(EVENT_FMT, 0, 0, EV_SYN, 0, 0))
+
+    def screenshot(self):
+        self._emit(KEY_LEFTSHIFT, 1)
+        self._emit(KEY_SYSRQ, 1)
+        self._emit(KEY_SYSRQ, 0)
+        self._emit(KEY_LEFTSHIFT, 0)
+        log("sent Shift+Print")
+
+    def destroy(self):
+        fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+        os.close(self.fd)
+
+
+def open_inputs():
+    fds = {}
+    for path in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fds[os.open(path, os.O_RDONLY | os.O_NONBLOCK)] = path
+        except OSError:
+            pass
+    return fds
+
+
+def main():
+    fds = open_inputs()
+    if not fds:
+        raise SystemExit("no input devices")
+    log("watching %d input devices" % len(fds))
+    kb = VirtualKeyboard()
+    ep = select.epoll()
+    for fd in fds:
+        ep.register(fd, select.EPOLLIN)
+    down = {}
+    power_since = 0.0
+    combo = False
+    try:
+        while True:
+            for fd, _ in ep.poll(1.0):
+                try:
+                    data = os.read(fd, EVENT_SIZE * 64)
+                except BlockingIOError:
+                    continue
+                for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
+                    _, _, typ, code, value = struct.unpack_from(EVENT_FMT, data, off)
+                    if typ != EV_KEY or code not in (KEY_POWER, KEY_VOLUMEDOWN):
+                        continue
+                    now = time.monotonic()
+                    if code == KEY_POWER and value == 1:
+                        power_since = now
+                        combo = bool(down.get(KEY_VOLUMEDOWN))
+                        if combo:
+                            kb.screenshot()
+                    elif code == KEY_VOLUMEDOWN and value == 1:
+                        if down.get(KEY_POWER) and now - power_since < COMBO_WINDOW_S:
+                            combo = True
+                            kb.screenshot()
+                    elif code == KEY_POWER and value == 0:
+                        if combo:
+                            combo = False
+                        elif now - power_since < SHORT_PRESS_S:
+                            log("power short press -> suspend")
+                            subprocess.Popen(["systemctl", "suspend"])
+                    down[code] = value == 1
+    finally:
+        kb.destroy()
+
+
+if __name__ == "__main__":
+    main()

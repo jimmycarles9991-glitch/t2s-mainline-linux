@@ -2386,9 +2386,8 @@ tsp_attn_irq: tsp-attn-irq {
 			bcm4773: sensorhub@0 {
 				compatible = "ssp,BCM4773";
 				reg = <0>;
-				spi-max-frequency = <6000000>;
-				spi-cs-setup-delay-ns = <1000>;
-				spi-cs-inactive-delay-ns = <1000>;
+				/* stock runs the sensorhub SSP at 25 MHz */
+				spi-max-frequency = <25000000>;
 				spi-cpol;
 				spi-cpha;
 				pinctrl-names = "default";

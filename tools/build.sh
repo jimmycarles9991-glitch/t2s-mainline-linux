@@ -1,3 +1,13 @@
+# v127:=v126 + AMS TSL2510 rear ALS/flicker IIO driver (t2s_tsl2510) on the
+#       NFC hsi2c bus (0x29) + CONFIG_BCM_GPS_SPI_DRIVER so the BBD SSI hex
+#       packet log can be enabled at runtime for sensorhub debugging.
+# v126:=v125 + fix: thermal-sensors phandle must target the registering device
+#       node (acpm rtc, now #thermal-sensor-cells=<1>), not a standalone
+#       sensor node; of_thermal_zone_find matches dev->of_node exactly.
+# v125:=v124 + mainline thermal management: CONFIG_CPU_THERMAL/CPU_FREQ_THERMAL/
+#       DEVFREQ_THERMAL, DT thermal-zones over the ACPM TMU with trips and
+#       cooling maps (cpufreq per cluster + GPU devfreq), driver registers
+#       zones via devm_thermal_of_zone_register (tripless fallback kept).
 #!/bin/sh
 # v124:=v123 + cpufreq retry (t2s_acpm_cpufreq): cached-rate .get (no
 #       mailbox reads), policy->max clamped to boot OPPs, ondemand default,
@@ -309,11 +319,11 @@ cd "$ROOT"
 mkdir -p artifacts
 STOCK=${STOCK:-$HOME/shtuff/s21-safe/boot-stock.img}
 ENGINE=${ENGINE:-docker}
-OUT=artifacts/boot-mainline121usb.img
+OUT=artifacts/boot-mainline127lights.img
 DTB=artifacts/t2s-kexec-safe.dtb
 [ -f "$STOCK" ] || { echo "no stock image at $STOCK (set STOCK=...)"; exit 1; }
 [ "$(grep -c 's21 probe stub' "$STOCK")" = 0 ] || { echo "$STOCK already contains the stub"; exit 1; }
-for f in kernel/drivers/acpm-pmic/t2s_acpm_rtc.c kernel/drivers/acpm-pmic/t2s_acpm_peek.c kernel/patches/0001-pinctrl-samsung-add-exynos2100.patch kernel/patches/0002-watchdog-s3c2410-add-exynos2100.patch kernel/patches/0005-arm64-smp-park-after-psci-cpu-off.patch kernel/config/t2s-v13.fragment kernel/config/t2s-v17.fragment kernel/config/t2s-v19.fragment kernel/config/t2s-v20.fragment kernel/config/t2s-v22.fragment kernel/config/t2s-v21.fragment kernel/config/t2s-v24.fragment kernel/config/t2s-v26.fragment kernel/config/t2s-v27.fragment kernel/config/t2s-bt.fragment kernel/config/t2s-v29.fragment kernel/config/t2s-v30.fragment kernel/config/t2s-usbhost.fragment kernel/config/t2s-bthid.fragment kernel/config/t2s-kexec.fragment kernel/config/t2s-scanout.fragment kernel/config/t2s-haptics.fragment kernel/config/t2s-gyro.fragment kernel/config/t2s-v88.fragment kernel/drivers/ufs/ufs-e2100-drv.c kernel/drivers/regulator-s2dos05/t2s_s2dos05.c kernel/drivers/usb-phy/t2s_usbphy.c kernel/drivers/acpm-pmic/t2s_poweroff.c kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c kernel/drivers/acpm-pmic/t2s_s2mps23_ldo25.c kernel/drivers/display-backlight/t2s_s6e3fab_bl.c kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c kernel/drivers/dp-out/t2s_dp_probe.c kernel/config/t2s-dp.fragment kernel/drivers/cpufreq/t2s_acpm_cpufreq.c kernel/config/t2s-dvfs.fragment kernel/drivers/max77705-muic/t2s_max77705_muic.c rootfs/init.c kernel/drivers/acpm-pmic/t2s_fmp.c rootfs/rootfs.sh.in rootfs/initramfs.list kernel/dts/exynos2100-t2s-firstlight-v113.dts kernel/config/t2s.fragment bootloader/pack.py firmware/cs40l25a/cs40l20.bin firmware/cs40l25a/cs40l25a.wmfw firmware/cs40l25a/cs40l25a_exc.bin firmware/cs40l25a/cs40l25a_f0.bin; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
+for f in kernel/drivers/acpm-pmic/t2s_acpm_rtc.c kernel/drivers/acpm-pmic/t2s_acpm_peek.c kernel/patches/0001-pinctrl-samsung-add-exynos2100.patch kernel/patches/0002-watchdog-s3c2410-add-exynos2100.patch kernel/patches/0005-arm64-smp-park-after-psci-cpu-off.patch kernel/config/t2s-v13.fragment kernel/config/t2s-v17.fragment kernel/config/t2s-v19.fragment kernel/config/t2s-v20.fragment kernel/config/t2s-v22.fragment kernel/config/t2s-v21.fragment kernel/config/t2s-v24.fragment kernel/config/t2s-v26.fragment kernel/config/t2s-v27.fragment kernel/config/t2s-bt.fragment kernel/config/t2s-v29.fragment kernel/config/t2s-v30.fragment kernel/config/t2s-usbhost.fragment kernel/config/t2s-bthid.fragment kernel/config/t2s-kexec.fragment kernel/config/t2s-scanout.fragment kernel/config/t2s-haptics.fragment kernel/config/t2s-gyro.fragment kernel/config/t2s-v88.fragment kernel/drivers/ufs/ufs-e2100-drv.c kernel/drivers/regulator-s2dos05/t2s_s2dos05.c kernel/drivers/usb-phy/t2s_usbphy.c kernel/drivers/acpm-pmic/t2s_poweroff.c kernel/drivers/acpm-pmic/t2s_s2mps23_keys.c kernel/drivers/acpm-pmic/t2s_s2mps23_ldo25.c kernel/drivers/display-backlight/t2s_s6e3fab_bl.c kernel/drivers/s2mpb02-flash/t2s_s2mpb02_torch.c kernel/drivers/dp-out/t2s_dp_probe.c kernel/config/t2s-dp.fragment kernel/drivers/cpufreq/t2s_acpm_cpufreq.c kernel/config/t2s-dvfs.fragment kernel/drivers/max77705-muic/t2s_max77705_muic.c rootfs/init.c kernel/drivers/acpm-pmic/t2s_fmp.c rootfs/rootfs.sh.in rootfs/initramfs.list kernel/dts/exynos2100-t2s-firstlight-v127.dts kernel/drivers/light-tsl2510/t2s_tsl2510.c kernel/config/t2s-light.fragment kernel/config/t2s.fragment rootfs/initramfs.list bootloader/pack.py firmware/cs40l25a/cs40l20.bin firmware/cs40l25a/cs40l25a.wmfw firmware/cs40l25a/cs40l25a_exc.bin firmware/cs40l25a/cs40l25a_f0.bin; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
 grep -q shrank bootloader/pack.py || { echo "bootloader/pack.py is not the fixed one"; exit 1; }
 
 # v17: the kernel PHY driver owns the USB PHY now; comment out the boot-time userspace phy_full() call (monitor 'p' still has it).
@@ -325,6 +335,7 @@ grep -q 'USB PHY is brought up by the kernel driver' rootfs/init.c || { echo "in
 sed "s/@EPOCH@/$(date +%s)/" rootfs/rootfs.sh.in > artifacts/rootfs.sh
 
 sed -i '/^CONFIG_USB_G_SERIAL=/d' kernel/config/t2s.fragment
+sed -i '/^CONFIG_INITRAMFS_SOURCE=/d' kernel/config/t2s.fragment
 for l in \
   'CONFIG_BLOCK=y' 'CONFIG_BLK_DEV=y' 'CONFIG_BLK_DEV_LOOP=y' 'CONFIG_PARTITION_ADVANCED=y' 'CONFIG_EFI_PARTITION=y' \
   'CONFIG_SCSI=y' 'CONFIG_SCSI_UFSHCD=y' 'CONFIG_SCSI_UFSHCD_PLATFORM=y' 'CONFIG_BLK_DEV_SD=y' \
@@ -408,6 +419,8 @@ grep -q exynos2100-vts-slif sound/soc/samsung/Makefile || echo 'obj-\$(CONFIG_SN
 grep -q SND_SOC_SAMSUNG_T2S_AUDIO sound/soc/samsung/Kconfig || printf 'config SND_SOC_SAMSUNG_T2S_AUDIO\n\ttristate "Samsung Galaxy S21+ sound card (t2s-audio)"\n\tdepends on SND_SOC_SAMSUNG\n' >> sound/soc/samsung/Kconfig
 grep -q t2s-audio-machine sound/soc/samsung/Makefile || echo 'obj-\$(CONFIG_SND_SOC_SAMSUNG_T2S_AUDIO) += t2s-audio-machine.o' >> sound/soc/samsung/Makefile
 cp ../kernel/drivers/max77705-muic/t2s_max77705_muic.c drivers/soc/samsung/t2s_max77705_muic.c
+cp ../kernel/drivers/misc/t2s_cp_smc.c drivers/misc/t2s_cp_smc.c
+grep -q t2s_cp_smc drivers/misc/Makefile || echo 'obj-m += t2s_cp_smc.o' >> drivers/misc/Makefile
 grep -q T2S_CS40L2X drivers/input/misc/Kconfig || printf 'config T2S_CS40L2X\n\tbool "t2s cs40l2x deps"\n\tselect FW_LOADER\n\tselect FW_CS_DSP\n' >> drivers/input/misc/Kconfig
 sed -i '/^obj-y += cs40l2x_s1\.o$/d' drivers/input/misc/Makefile
 grep -q t2s_s2dos05 drivers/regulator/Makefile || echo "obj-y += t2s_s2dos05.o" >> drivers/regulator/Makefile
@@ -418,6 +431,10 @@ grep -q t2s_s2mps23_ldo25 drivers/regulator/Makefile || echo "obj-y += t2s_s2mps
 grep -q t2s_s6e3fab_bl drivers/video/backlight/Makefile || echo "obj-y += t2s_s6e3fab_bl.o" >> drivers/video/backlight/Makefile
 grep -q t2s_s2mpb02_torch drivers/leds/Makefile || echo "obj-y += t2s_s2mpb02_torch.o" >> drivers/leds/Makefile
 grep -q t2s_dp_probe drivers/gpu/drm/Makefile || echo "obj-y += t2s_dp_probe.o" >> drivers/gpu/drm/Makefile
+grep -q 'bbdpl/Kconfig' drivers/sensorhub/brcm/Kconfig || sed -i '1i source "drivers/sensorhub/brcm/bbdpl/Kconfig"' drivers/sensorhub/brcm/Kconfig
+cp ../kernel/drivers/light-tsl2510/t2s_tsl2510.c drivers/iio/light/tsl2510.c
+grep -q T2S_TSL2510 drivers/iio/light/Kconfig || printf '\nconfig T2S_TSL2510\n\ttristate "AMS TSL2510 ambient light sensor (t2s)"\n\tdepends on I2C && IIO\n\thelp\n\t  Rear ALS/flicker sensor on the Galaxy S21+.\n' >> drivers/iio/light/Kconfig
+grep -q tsl2510 drivers/iio/light/Makefile || echo 'obj-$(CONFIG_T2S_TSL2510) += tsl2510.o' >> drivers/iio/light/Makefile
 grep -q t2s_acpm_cpufreq drivers/cpufreq/Makefile || echo 'obj-m += t2s_acpm_cpufreq.o' >> drivers/cpufreq/Makefile
 grep -q t2s_max77705_muic drivers/soc/samsung/Makefile || echo "obj-y += t2s_max77705_muic.o" >> drivers/soc/samsung/Makefile
 grep -q t2s_acpm_peek drivers/firmware/Makefile || echo "obj-y += t2s_acpm_peek.o" >> drivers/firmware/Makefile
@@ -438,6 +455,7 @@ scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-kexec.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-scanout.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-haptics.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-gyro.fragment
+scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-light.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-v88.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-dp.fragment
 scripts/kconfig/merge_config.sh -m .config ../kernel/config/t2s-nfc.fragment
@@ -474,11 +492,12 @@ cp drivers/remoteproc/exynos2100_abox_rproc.ko ../tools/ 2>/dev/null || true
 cp sound/soc/samsung/t2s-audio-machine.ko ../artifacts/ 2>/dev/null || true
 cp sound/soc/samsung/t2s-audio-machine.ko ../tools/ 2>/dev/null || true
 cp drivers/clk/clk-t2s-acpm-gpu.ko ../artifacts/ 2>/dev/null || true
+cp drivers/misc/t2s_cp_smc.ko ../artifacts/ 2>/dev/null || true
 cp drivers/clk/clk-t2s-acpm-gpu.ko ../tools/ 2>/dev/null || true
 cp sound/soc/samsung/exynos2100-vts-slif.ko ../artifacts/ 2>/dev/null || true
 cp sound/soc/samsung/exynos2100-vts-slif.ko ../tools/ 2>/dev/null || true
 gcc -E -nostdinc -undef -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes \\
-  ../kernel/dts/exynos2100-t2s-firstlight-v113.dts | dtc -I dts -O dtb -o ../$DTB -
+  ../kernel/dts/exynos2100-t2s-firstlight-v127.dts | dtc -I dts -O dtb -o ../$DTB -
 IN
 if [ "$ENGINE" = host ]; then
   export HOST_BUILD=1

@@ -1,0 +1,3 @@
+# AMS TSL2510 rear ALS/flicker sensor on hsi2c@105b0000 (NFC bus), 0x29.
+# Driver: kernel/drivers/light-tsl2510/t2s_tsl2510.c
+CONFIG_T2S_TSL2510=y

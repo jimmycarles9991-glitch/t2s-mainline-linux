@@ -238,7 +238,7 @@ static const struct thermal_zone_device_ops t2s_tz_ops = {
 	.get_temp = t2s_tz_get_temp,
 };
 
-static void t2s_tz_register(void)
+static void t2s_tz_register(struct device *dev)
 {
 	static const char *const names[8] = {
 		"big", "mid", "little", "g3d", "isp", "npu", "cp", "tz7"
@@ -248,6 +248,20 @@ static void t2s_tz_register(void)
 	for (i = 0; i < 7; i++) {
 		struct thermal_zone_device *tz;
 
+		/* v125: prefer DT-defined zones so trips and cooling maps
+		 * (cpufreq / GPU devfreq cooling devices) can bind. */
+		if (dev) {
+			tz = devm_thermal_of_zone_register(dev, i,
+							  (void *)(uintptr_t)i,
+							  &t2s_tz_ops);
+			if (!IS_ERR(tz))
+				continue;
+			if (PTR_ERR(tz) != -ENODEV) {
+				pr_err("t2s-tmu: of zone %d register failed %ld\n",
+				       i, PTR_ERR(tz));
+				continue;
+			}
+		}
 		tz = thermal_tripless_zone_device_register(names[i],
 						  (void *)(uintptr_t)i,
 						  &t2s_tz_ops, NULL);
@@ -257,14 +271,14 @@ static void t2s_tz_register(void)
 	}
 }
 
-static void t2s_tmu_dbg_init(struct acpm_handle *acpm)
+static void t2s_tmu_dbg_init(struct device *dev, struct acpm_handle *acpm)
 {
 	char buf[400];
 	char *p, *e;
 	struct dentry *d = debugfs_create_dir("t2s-tmu", NULL);
 
 	t2s_tmu_acpm = acpm;
-	t2s_tz_register();
+	t2s_tz_register(dev);
 	debugfs_create_file("temp", 0444, d, NULL, &t2s_tmu_fops);
 	t2s_tmu_dump(buf, sizeof(buf));
 	for (p = buf; (e = strchr(p, '\n')); p = e + 1) {
@@ -593,7 +607,7 @@ static int t2s_rtc_probe(struct platform_device *pdev)
 				 r->acpm->ops->dvfs.get_rate(r->acpm, 5, id));
 	}
 	t2s_dvfs_dbg_init(r->acpm);
-	t2s_tmu_dbg_init(r->acpm);
+	t2s_tmu_dbg_init(dev, r->acpm);
 	t2s_gov_dbg_init();
 	t2s_g3d_dbg_init();
 	ret = r->acpm->ops->pmic.read_reg(r->acpm, T2S_CH, T2S_TYPE_RTC, REG_CTRL, 0, &ctrl);

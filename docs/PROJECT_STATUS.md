@@ -1228,3 +1228,479 @@ Findings (LK sdb.img decompiled in Ghidra + two controlled boots):
   CP shmem region map extracted, IPC header init ported+verified
   (table[0x60]=0xc0). Module: kernel/drivers/misc/t2s_cp_smc.c
   (loadable, does not touch boot image). Details in docs/MODEM.md.
+- Modem M2 progress 2 (2026-12-17 evening): **CP boot achieved from
+  mainline**. Found the real exynos2100 CP PMU layout (PMU 0x15860000,
+  CP block +0x3900..0x3944, CP_CTRL_S/NS via SMC READ/WRITE_CTRL;
+  stock pmucal_cp_exynos2100.h). Implemented in t2s_cp_smc.c: CP power
+  init, reset assert/release, and the stock boot order with exact
+  stock security params: mode 5 (cpmem) -> mode 2 (RE_INIT) -> load
+  TOC/BOOT/MAIN/VSS from radio (payloads at TOC b_offset) -> mode 7
+  (TOC, p2=base+TOC cp_off, p3=TOC size) -> mode 12 (VSS, p2=base+VSS
+  cp_off, p3=(VSS region size<<32)|VSS size) -> mode 0 (MAIN,
+  p2=BOOT size, p3=MAIN size, mode|=CP base). mode 0 now returns
+  0x100 (checking) and completes after 122x mode 8 -> 0x0, AP stays
+  up (earlier attempts reset the AP because power/RE_INIT/TOC were
+  missing). After AP2CP_CFG (0x14020000)=1 the CP MAIN firmware runs
+  (prints "S5123AP EVT1.1 ... ONEM..." to its log ring at IPC+0x7ff000
+  and rewrites the IPC tables); the UDL ring handshake (0x900D/0x9F00)
+  was not consumed. Next: mailbox driver + IPC stack. Details in
+  docs/MODEM.md.
+- Modem M2 progress 3 (2026-12-17 late): CP log ring at IPC+0x7ff000
+  decoded (count + chars, must be cleared before boot): after mode 0
+  the CP prints "S5123AP EVT1.1 (Apr 8 2021/14:46:10) : ONEM..." and
+  rewrites the IPC tables - MAIN firmware runs. UDL handshake values
+  confirmed from the CP bootloader AND s21-modem cpboot.py: 0x900D ->
+  0xA00D, 0x9F00 -> 0xAF00 (stage 0 done, stage 15 start); the boot
+  magic at IPC+0 selects handshake ("BOOT"=0x424f4f54) vs normal IPC
+  loop (0xbdbd). Correct stock security params now used (mode 7:
+  base+TOC.cp_off/TOC.size; mode 12: base+VSS.cp_off/(VSS rgn<<32|VSS
+  size)) and all TOC stages are loaded (TOC/BOOT/MAIN/VSS; NV skipped).
+  AP2CP_CFG=1 works. CMU_ALIVE mailbox gates: forcing APM_CP (0x2074)
+  was writable, the next gate access reset the AP - mailbox needs a
+  proper driver with CCF clock refs (no MAILBOX IDs in the current
+  dt-binding header). Phone recovered cleanly.
+- Modem M2 progress 4 (2026-12-17/18): **boot-channel UDL handshake
+  works from mainline**. Correct CMU_ALIVE base is 0x15800000 (the
+  0x18200000 cmu_id belongs to pd_embedded_ssp; poking it reset the
+  AP twice). Forcing MANUAL|CG_VAL on the mailbox gates
+  0x15802074/2084/2088/2094/20a0/20b8 is safe; INTMR0/INTCR0=
+  0xffff0000 arms CP2AP IRQ (INTGR0 bit16, SPI 11), AP2CP doorbell =
+  INTGR(+0x1c) bit0. Module stage=9 verified: handshake 0x900D->
+  0xA00D and 0x9F00->0xAF00 over the raw ring, CP status bit set in
+  cp2ap_united_status (0x2), CP2AP mailbox interrupt received
+  (SR=0x10000). Phone healthy.
+- Modem M2 progress 5 (2026-12-18): **CP fully boots**. Bootloader log
+  ring (clear IPC+0x7ff000 count first) now reads: "S5123AP EVT1.1
+  (Apr 8 2021/14:46:10) : ONEM... Mode=424F4F54 #Boot_SIPC Ready => FIN
+  Run" - the "BOOT" magic at IPC+0 selects the SIPC handshake path,
+  the UDL exchange completes and MAIN runs. CMU_ALIVE gates forced
+  (correct base 0x15800000), mailbox INTMR/INTCR armed, CP2AP IRQ
+  received (SR=0x10000), AP2CP doorbell works. /dev/umts_boot0
+  registered (misc). GIC SPI 11 cannot be requested from EL1
+  (request_irq -> -ENOSYS), so the device runs in poll mode (read()
+  drains the ring). MAIN re-initialises the IPC region with its own
+  layout (table at IPC+0: 0x0129d293, 0x04377300, then 0x08NN13xx
+  entries with 0x100 stride) - next: decode that layout / the SIPC5
+  channel protocol. Phone healthy.
+- Modem M3 progress 1 (2026-12-18): the SIPC boot command exchange
+  works over the mailbox. After the UDL handshake (rings 16/16), the
+  CP sends INIT_START (cp2ap_msg=0xC1); AP replies PIF_INIT_DONE
+  (0xCD); CP sends PHONE_START (0xC8); AP re-inits the legacy rings
+  (magic 0xAA/access 1) and replies INIT_END (0xC2); CP acknowledges
+  (cp2ap_united 0x2 -> 0x22 -> 0x23) and then sends CRASH_EXIT (0xC9)
+  because no NV/RFS service or IPC channel layer is present.
+  Command coding: ap2cp_msg/cp2ap_msg (IPC cmsg +0x0/+0x4),
+  MASK_CMD_VALID 0x40, MASK_INT_VALID 0x80, cmd in bits 0-5
+  (link_device_memory.h). Notes: /dev/umts_boot0 registered (misc,
+  poll mode - GIC SPI 11 request fails with -ENOSYS from EL1);
+  a page-wise mmap read of the IPC region works when PROT_READ is
+  passed explicitly. Next: umts_ipc0 FMT/RFS channels + rfsd
+  (NV server) before INIT_END. Phone healthy.
+- Modem M3 progress 2 (2026-12-18): CP crash reason identified. The
+  CP log page at IPC+0x7ff000 is a rolling ASCII log (count at +0 is
+  only the early part; read the whole 4K page for later messages).
+  After INIT_END the CP logs ">>> IM1/IM2/PI1/NV1/PI2/PI3",
+  "LOTID : 107C-W17-X210-Y190-002", "UpTimer Init: Complete.",
+  ".#Device is rooted", then "szError : Fatal error:
+  PAL_INVALID_SIZE" at hw_Shm_SBD.c Line 1329 and crash-exits
+  (cp2ap_msg 0xC9). So the next kernel piece is the SBD descriptor
+  region (stock init_sbd_link / link_device_memory_sbd.c) plus the
+  channel multiplexer and NV/RFS service. CP capability_0=1 was read
+  at IPC+0xa4 (AP capability 0 is compatible).
+- Modem M3 progress 3 (2026-12-18): **SBD rings working**. Ported the
+  stock SBD descriptor layout (sbd.h: global desc + rpwp + per-channel
+  buff_pos/buff_len arrays, buffers at IPC+0x10000; 12 IPC channels in
+  DT order, desc end 0x8eec, buffers 0x828000). With SBD init before
+  PIF_INIT_DONE the CP no longer crash-exits; it toggles active bits and
+  the rings carry real traffic: ipc0 DL rp=0 wp=31 (SIPC5 FMT frames,
+  e.g. f8 eb 1d 00 ... "AST_POWERON"), rfs0 DL rp=0 wp=63 (RFS/NV
+  frames, f8 f5 fc 07 ...). buff_len entries are (ch << 16) | len.
+  Next: RFS/NV service (rfsd) + userspace channel devices. Phone
+  healthy, module loaded.
+- Modem M3 progress 4 (2026-12-18): **RFS/NV server answers the CP**.
+  nv_data.bin extracted read-only from the efs image copy (sda1 ->
+  debugfs; 1 MiB, md5 companion matches "nv_data.bin + Samsung_Android_RIL").
+  In-kernel RFS service on the SBD rfs0 rings: frames are fragmented
+  across SBD buffers and reassembled (first u32 = total); NV_READ
+  (0x01) / NV_WRITE (0x02) answered from a RAM copy (never the real
+  EFS). The CP sent one 125484-byte NV write frame and got its 15-byte
+  reply; the ipc0 FMT channel streams the CP boot log ({u16 len, ...},
+  binary Shannon log, AST_POWERON first). CP stays healthy (no crash
+  message in its log ring). Module params: nv_path, serve_s. Next:
+  userspace channel devices (umts_ipc0/rfs0) and the FMT service
+  handshake.
+- Modem M3 progress 5 (2026-12-18): FMT channel decoded. Frames are
+  SIPC5 (4-byte hdr) + Samsung IPC 4.1: [len u16][mseq u8][aseq u8]
+  [main u8][sub u8][type u8][payload]; type 1=EXEC, 3=SET, 5=EVENT.
+  During init the CP sends a sequence of SET notifications (mseq
+  0,1,2,...; main/sub e.g. 0x13/5 AST_POWERON, 0x01/1 PWR, 0x0d/15
+  GPRS, 0x05/* SEC, 0x08/* NET, 0x04/* SMS, 0x06/5, ...) plus one
+  EXEC request (main=0x26 sub=1 aseq=0xff). RFS write frame (125482 B)
+  answered. Next: userspace channel devices (umts_ipc0/rfs0) so the
+  s21-modem stack (ril4/modemd) can drive the service handshake; that
+  is also the path to SIM/USIM access (SIM is on the CP side).
+- Modem M3 progress 6 (2026-12-18): userspace SIPC device layer added
+  (umts_ipc0 = FMT ch 0xeb, umts_rfs0 = RFS ch 0xf5; read/write/poll
+  over the SBD rings; in-kernel RFS answering disabled while a
+  userspace client has rfs0 open). Test run reset the AP during the
+  FMT service (no pstore record - hardware reset, cause unknown;
+  the earlier stage-11 run without the device layer was stable for
+  25 s). Suspect a CP-side reaction to unacknowledged FMT/active
+  requests (CP kept toggling REQ_ACTIVE). Next: validate device
+  registration with serve_s=0, then a short service run, and answer
+  the CP's EXEC request (main=0x26 sub=1) before long runs.
+- Modem M3 progress 7 (2026-12-18): userspace SIPC devices verified
+  (/dev/umts_ipc0, /dev/umts_rfs0 registered after stage 11 with
+  serve_s=0; phone stable). Tried real RIL commands from userspace on
+  umts_ipc0 (PWR_ENABLE_MODEM 0x01/09, SEC_SIM_POWER 0x05/0d,
+  PWR_PHONE_STATE 0x01/07 EXEC, SIM SELECT MF APDU 0x05/06): the AP
+  frames are written to the SBD UL ring and the doorbell rung, but
+  the CP neither consumes nor answers them. Replying RES_ACTIVE
+  (0xC4) to the CP's repeated REQ_ACTIVE (0x83) does not stop the
+  toggling. The CP also overwrites the SBD global descriptor and rpwp
+  array with its own tables, so its SBD view differs from the stock
+  sbd.h layout. One reset happened during an earlier service run
+  (intermittent, CP-triggered, no pstore record). Next would be a
+  deeper CP-side protocol analysis (Ghidra on main.bin) or finding
+  the CP-side SBD contract in the ShannonLoader/FirmWire project.
+- Modem safety note (2026-12-18): powering the CP down by clearing
+  CP_CONFIGURATION while it runs HANGS/RESETS the AP (module exit path
+  test). A clean CP shutdown must follow the stock sequence
+  (cp_mbox_set_interrupt, cal_cp_disable_dump_pc_no_pg, CP_CTRL
+  assert via SMC, cp_mbox_reset). Until that is implemented, leave the
+  CP running or reboot the phone; do not clear CP_CONFIGURATION.
+- Modem M3 progress 8 (2026-12-18): CP active-handler decompiled
+  (0x40cc964a): it writes 0x83 (REQ_ACTIVE) to [mailbox+4] and sets
+  bit16 in [mailbox+8]; CP mailbox base 0x8f940000 = AP 0x15940000.
+  So the ACTIVE handshake runs over mailbox registers, not the DRAM
+  cmsg - the AP-side mailbox+4 is the unread counterpart. Also: a
+  CP left half-powered (CP_IN stuck 0xc) cannot be recovered by the
+  reset sequence; rm/insmod cycles in that state reset the AP
+  (several reboots 2026-12-18, phone recovered each time). No
+  partition writes were done (cache was only mounted read-only).
+- Modem M3 progress 9 (2026-12-18): post-boot mailbox dump (clean
+  boot, stage 12): MBOX+0=0x0, MBOX+4=0x1 (NOT the CP's 0x83), INTGR0
+  bit16 set, INTMR0=0x73d20000 (changed by the CP/hw after our
+  0xffff0000 write), INTSR0=0x10000, shared SR regs all 0. The CP
+  active message is therefore not visible in any AP-side mailbox
+  register either; it stays CP-internal. Everything reachable from the
+  AP side has now been checked. Remaining path: CP firmware RE with a
+  full Ghidra project (or a stock TRM/capture).
+- Modem M3 progress 10 (2026-12-18): active handler fully decompiled
+  (saved in ghidra-work/decomp_active.txt): it only WRITES cp2ap_msg
+  (0x83 when status==0, else ~(st>>8)&0x80|st) and INTGR0 bit16 - no
+  read of ap2cp_msg. So REQ_ACTIVE is a CP status heartbeat; RES_ACTIVE
+  replies are pointless. Also decompiled 0x40c5bfe2 (proves the CP
+  reads the offset table at IPC+0x60..0x70 exactly as the AP writes
+  it) and saved it in artifacts/modem-work/decomp_40c5bfe2.txt. Next:
+  CP FMT UL consumption / channel state.
+- Modem M3 progress 11 (2026-12-18): **stock SBD capture from rooted
+  Android** (option b). Booted stock Android (already rooted), captured
+  /sys/devices/platform/cpif/sbd/region+status, full dmesg, interrupts
+  via adb (saved in artifacts/modem-work/android_*.txt). Result: the
+  stock SBD has **10 channels in a different order** than our driver
+  had (cass, ipc0, ipc1, rfs0, csd, router, dm0, loopback, multiraw0->10,
+  multiraw1->11). Our old table had 12 channels in DT order (ipc0 was
+  ID2 instead of ID1, rfs0 ID10 instead of ID3), which shifted every CP
+  ring ID - the likely cause of the CP not consuming AP FMT frames.
+  Driver channel table fixed; module rebuilt. Android has no /dev/mem
+  (ENXIO) so no raw IPC dump was possible there. Next: boot back to
+  Linux and test stage 11 with the corrected table.
+- Modem M3/M5 progress 12 (2026-12-18): **modem ONLINE on mainline**.
+  Found a complete hardware-tested cpif port for the same SoC:
+  unboundsrv (papadopouloskyriakos/unboundsrv, GPL-2.0,
+  modules/p3s-cpif, 17k lines incl. SBD, mailbox, boot device, PMU
+  shim). It compiles unmodified against our 7.3.0-rc5 tree and runs
+  on t2s: all umts_*/rmnet devices created, then the s21-modem stack
+  (rfsd + cpboot + modemd + radio_on) booted the CP:
+  modem_state ONLINE, UDL handshake done, COMPLETE_NORMAL_BOOTUP.
+  SIM access through the stack works (identity values intentionally
+  not recorded here). Their README documents three t2s-relevant
+  findings: EVT1 power sequence, pktproc BAAW mode 11, and real clock
+  tables (empty tables make the modem reset ~4 s after handshake).
+  Next: fold this into the t2s port proper (t2s board values/clock
+  tables, t2s_cp_smc.c superseded).
+- Modem M3/M5 progress 13 (2026-12-18): transport verified both
+  directions with the p3s-cpif driver: after radio_on, sbd/status shows
+  ipc0 TX rp==wp (all AP->CP FMT frames consumed by the CP) and rfs0
+  TX rp==wp, RX rp==wp; CP messages are received, NV is served
+  read/write and the CP's FLL.bin file request is served. t2s ECT
+  DVFS tables extracted from the reserved ECT blob (0x90000000) and
+  parsed with the stock ect_parser format - MIF/CP_CPU/CP levels are
+  identical to the p3s tables already in use, so clock tables are not
+  the registration blocker. Still not registered (signal 0, PLMN
+  000000). Identity/SIM values are not recorded in project docs.
+- Modem M3/M5 progress 14 (2026-12-18): registration narrowed to RF.
+  Stock Android on the same phone/SIM registers (reg_state HOME), so
+  hardware/SIM/antennas are fine. On mainline the CP measures no
+  networks (PLMN scan count 0) and a scan request wedges its NET task.
+  RFS file service (open/read/lseek/close/stat) implemented in
+  tools/modem/rfsd.py; the CP's FLL.bin request is now served
+  (open -> read 144 -> close). Ruled out: FLL alone, NV state
+  (pristine EFS NV restore behaves the same; consecutive CP NV writes
+  are normal incremental item updates), CP time, band/mode/attach
+  config, manual PLMN selection. MISC 0x0a/0x10 [01 xx 00] switches on
+  the CP's NET status stream on umts_ipc1 (useful oracle). CP boot log
+  capture works (module verbose=1 + SBD log dump) but holds only the
+  bootloader banner on a healthy boot. CP RAM is not AP-readable
+  (S2MPU), so next would be CP firmware RE or a CP ramdump path.
+  Details in docs/MODEM.md.
+- TEE/fingerprint RE progress 15 (2026-12-18): stock tzdaemon
+  (vendor binary from the tee-runtime bundle) analyzed with Ghidra.
+  Startup loader: reads /vendor/tee/startup.tzar, prepares the
+  container, connects to the "userboot" IWI service over
+  /dev/tziwsock, sends a 20-byte {1, size, shmem} command and expects
+  a 16-byte reply {3, ...}. It is skipped when EL3 sysconf flags are
+  set (EARLY_SWD_INIT) - i.e. the bootloader already loaded the SWd
+  container (44 records: libscrypto/libteesl/...), which is why
+  re-sending the same genuine container to userboot panics it.
+  TA install path: client request -> tzdaemon -> local container from
+  /vendor/tee (or /data/vendor/tee) -> if missing, OTA via
+  /dev/socket/taa (taadaemon) and tee_admin_agent. The FINGER driver
+  TA on Android therefore comes through the TAA daemon chain, not
+  only /vendor/tee. Two stack flags gate the loader; our env has the
+  early-init bit set. This explains the EL3 Driver[2] ENOENT wall:
+  without the driver TA deployed by that chain, file-based TAs fail
+  verification.
+- TEE/fingerprint RE progress 16 (2026-12-18): tzts_daemon (the
+  vendor "TS server") analyzed: it is the driver-TA loader. It scans
+  /vendor/tee/driver/, parses each file's UUID from its name,
+  allocates the image (SEC2/SEC3 container wrapping an ELF - all but
+  one 32-bit ARM, Sboxdv is AArch64), and opens a session to that TA
+  with the image passed inline (TEECS_OpenSession); it then keeps the
+  session alive (TEECS_WaitTADeath) and reloads on SIGHUP. EL3's ACSD
+  registers each accepted session as a Driver[N]. The local driver
+  images are ICC, MST, sandbox, vold-like and one plain UUID - none is
+  obviously the SPI/fingerprint driver. The FINGER TA's Driver[2]
+  ENOENT therefore means "the driver TA it depends on was never
+  registered"; in Android tzts_daemon does that at boot. Our env: EL3
+  rejects those driver loads (documented earlier), and stock
+  tzts_daemon fails the same way, so it is an EL3 policy/credential
+  gate, not a missing file.
+- TEE/fingerprint RE progress 17 (2026-12-18): the secure-world image
+  is on the phone's /dev/sde LUN (10 MiB, read-only dump kept as
+  /root/sde.bin on the phone). It contains TEEgris ("teegris", "TEEG"),
+  the ACSD and RPMB driver strings, libtzld linker text and a build
+  string "exynos991 ... clang 3.8.0". Regions are mixed plaintext and
+  high-entropy (encrypted/compressed), so it needs image-boundary and
+  decompression work before Ghidra analysis. Also: the FINGER TA image
+  itself was found in /vendor/tee/00000000-0000-0000-0000-46494e474502
+  (SEC2 container, AArch64 ELF, interpreter /lib64/libtzld.so, needs
+  libmath/libteesl/libtzsl; contains the Erie/QBT sensor and SPI
+  command-list code). No /vendor/tee/startup.tzar exists in vendor.img
+  (only the string inside tzdaemon), so the BL tzar.img container
+  remains the only startup container available. The sde dump also
+  embeds a TZAR container copy at 0x980010 (same magic/header as
+  startup.tzar, with minor on-device differences); a local copy of the
+  10 MiB sde dump is kept as artifacts/sde-secure-world.bin.
+- TEE/fingerprint RE progress 18 (2026-12-18): the "Driver [2]"
+  message in the EL3 log is NOT a driver index - root_task's
+  acsd_api get_tapp_status() opens "/dev/acsd_driver" and on failure
+  logs "ERROR: Can not open Driver [%d]: %s" with %d = errno. [2] is
+  ENOENT: the ACSD driver node does not exist in the secure world.
+  The ACSD_DRV TA itself is record 40 of the startup container
+  (UUID 00000007-0007-0707-070707070707, strings [ACSD_DRV],
+  acsd_driver, sys.acsd). Opening a session to it from our client
+  (installed at /vendor/tee/<uuid>) works up to PREPARE, which returns
+  0xffff000d; the EL3 log then says "Trusted storage is not ready".
+  So the chain is FINGER TA -> ACSD driver -> trusted storage
+  (RPMB), and RPMB-backed trusted storage is not brought up in the
+  mainline boot. That is the next blocker to understand.
+- TEE/fingerprint RE progress 19 (2026-12-18): trusted-storage path
+  identified. The secure world's RPMB driver gets its RPMB I/O from
+  the AP through Samsung's Secure RPMB driver (stock
+  drivers/scsi/scsi_srpmb.c): it allocates a coherent buffer
+  (Rpmb_Req + RPMB_BUF_MAX_SIZE), maps the "samsung,ufs-srpmb" IRQ
+  (DT: interrupts = <0 0xe1 4> = GIC SPI 225), and hands the buffer's
+  physical address plus hwirq to EL3 with SMC_SRPMB_WSM
+  (0x82003811). The SWd raises the IRQ, the AP performs the RPMB
+  request on the UFS well-known LUN and writes the status back. UFS
+  side helpers: drivers/scsi/ufs/ufs-exynos-srpmb.c
+  (exynos_ufs_srpmb_set_wlun_uac). Mainline has none of this, which
+  is why trusted storage is not ready and ACSD cannot start.
+  Next: port the srpmb proxy to mainline (DT IRQ 225, coherent
+  buffer, SMC 0x82003811, RPMB request handling over UFS).
+- TEE/fingerprint progress 20 (2026-12-18): the secure RPMB proxy is
+  written and the EL3 handshake works. kernel/drivers/misc/t2s_srpmb.c
+  (t2s_srpmb.ko): finds the UFS controller device, allocates the
+  coherent request buffer, maps GIC SPI 225 at runtime
+  (irq_create_of_mapping against the arm,gic-v3 node - no DTB change),
+  requests the IRQ and calls SMC_SRPMB_WSM (0x82003811). Details:
+  the SMC takes the GIC hardware IRQ number as irqd_to_hwirq reports
+  it, i.e. DT SPI index + 32 = 257; with 193 (the bare SPI offset) EL3
+  returns 0x1011e, with 257 it returns success and the proxy reports
+  "secure RPMB proxy ready (virq 77 hwirq 257 buf 0x8a2400000)".
+  The worker ports Samsung's GET_WRITE_COUNTER / WRITE_DATA / READ_DATA
+  request handling over the UFS RPMB LUN (SCSI SECURITY PROTOCOL
+  IN/OUT, protocol 0xEC) with the stock status codes. However no RPMB
+  request has arrived yet (srpmb IRQ count 0) and opening the FINGER
+  driver still reports "Trusted storage is not ready", so the SWd
+  storage stack needs something more (or the WSM must be in place
+  before its bring-up). Next: find what initializes the SWd RPMB
+  driver/trusted storage in stock (likely a tzdaemon-side service).
+- TEE/fingerprint progress 21 (2026-12-18): TSS dependency located.
+  root_task's send_socket_and_reply() compares the TA being opened with
+  a table at 0x113da0 (0x21-byte entries {uuid[16], name[16]}: entry 0
+  = acsd_drv 00000007-..., entry 1 = samsung_drv
+  00000005-0005-0005-0505-050505050505) and, for samsung_drv, waits up
+  to 10x100 ms for the POSIX mqueue "mq://totss" (the trusted storage
+  service). If it is missing the thread panics (code 3), tzinitd hits
+  its restart limit, userboot panics at tzinitd.c:52 and the whole SWd
+  kernel panics. Verified the hard way: opening samsung_drv from the AP
+  crashed the secure world (phone rebooted, healthy again). init.tzrc
+  creates /tss (0777) at post-filesystem but there is no tss service;
+  the TSS is expected to be started some other way. Do NOT open
+  samsung_drv again until the TSS bring-up is understood.
+- TEE/fingerprint progress 22 (2026-12-18): samsung_drv TA (record
+  41) IS the trusted storage service: TA_OpenSessionEntryPoint does
+  mq_open("mq://totss", ...) and TA_CloseSessionEntryPoint does
+  mq_close + mq_unlink (src/tsserv/tsserv.c). root_task waits up to
+  1 s for that queue right after handing the socket to the TA. Our
+  attempt to start it from the AP (bare container ELF at
+  /vendor/tee/<uuid>) got prepare/open success but the queue never
+  appeared, so the TA evidently did not start; root_task then panicked
+  and the SWd went down. A real attempt needs the TA image in the
+  format the SWd accepts from the AP (signed/manifest-wrapped), not the
+  resident-container ELF.
+  Confirmed again with prepare-without-image (mode 4): open returns
+  success but the TSS queue is not created and the SWd panics, so it is
+  not about the TA image we send - the TSS startup itself does not
+  complete under our boot. Phone rebooted to restore the SWd.
+- TEE/fingerprint progress 23 (2026-12-18): TSS channel internals from
+  libteesl (64-bit, plaintext in the startup container). create_iwd_
+  shared_mem() builds the name "/tss/shmem-iwd-%04d", shm_open + mmap
+  of 0x41000 bytes (creating and truncating it if absent), and
+  TSL_MsgSendToTSS talks over mqueue "mq://totss" (mq_send/mq_receive,
+  with mq://totss opened/closed in the TSS TA itself). So trusted
+  storage is a shared-memory channel plus a secure-world mqueue, and
+  the AP side (stock tzdaemon through tzdev's IW shmem) is expected to
+  set that up. Our boot has neither the daemon nor the channel, which
+  is why the TSS cannot start and root_task panics waiting for it.
+- TEE/fingerprint progress 24 (2026-12-18): the TSS handshake order is
+  now clear from libteesl handle_message_queue(): the client creates a
+  per-process reply queue "mq://fts_<pid>", then opens the already
+  existing "mq://totss" (O_RDWR). ENOENT there returns TEESL error
+  0xf0100003. mq://totss is created by samsung_drv's OpenSession, so
+  something must open samsung_drv first and keep the session alive.
+  root_task only waits 1 s for the queue, and in our environment the TA
+  does not create it in time (or fails), which panics root_task and
+  takes userboot down. A plausible cause for the slow TA start is the
+  SWd running without DVFS (the iwservice channel in tzdev exists for
+  exactly the SWd CPU frequency requests, and mainline serves none).
+  This is where the fingerprint chain currently ends.
+- Audio/mic revisit (2026-12-18): nyl/exynos2400-mainline (exynos2400-next)
+  cloned as reference. Its ABOX DSP boots through a clean remoteproc
+  driver (exynos_abox_rproc.c) with the same pieces we have: PMU silent
+  reset/pad retention, ACP_CTRL ACP_DIS clear, ABOX-GIC init through
+  SMC_CMD_REG (-101) SFR writes, CORE0_CTRL0/1/2 release, then waiting
+  for ABOX_SYSTEM_BOOT_DONE over the IPC ring. It has no CPACR/FPU trap
+  handling, so it offers no transferable fix for the CA32 illegal
+  instruction in our ABOX. Live state on our kernel: the DSP remoteproc
+  is offline; writing "start" blocks waiting for boot-done and the
+  phone reset (watchdog) - the DSP boot path is unsafe to poke on the
+  current image. Mic remains blocked on the DSP, which is blocked on
+  the CPACR/EL2 trap issue documented earlier (v116-v119).
+- Sensors/GPS revisit (2026-12-18): all sensors, gyro, light and GPS live
+  on the BCM47755 hub, so they all depend on the hub patch download.
+  Found and fixed a real config difference: the sensorhub SSP ran at
+  6 MHz in our DTS while stock uses 25 MHz (spi-max-frequency 0x17d7840)
+  and no CS setup/inactive delays. New DTB built and flashed
+  (artifacts/boot-t2s-spi25.img), but the patch download still wedges
+  identically: the hub receives our frames (target PacketsLost stays 0)
+  while the host sees TxPacketRetry climb by 8 per ~0.5 s until MaxRetry
+  and crashes - the hub's ACKs are not reaching or not matching on the
+  host (RxPacket stays at 2). Our bbd/ssp_dev port is otherwise the stock
+  code (only API modernization diffs), so the next step is kernel-side
+  SPI RX frame capture (needs a kernel rebuild/flash) to see whether the
+  ACK bytes arrive from the hub at all.
+  Follow-up: the stock t2s kernel serves the "unbound" hub patch
+  (verified from the PatchAddress string inside stock bbd.o) while our
+  build was configured for r9s; the config is now flipped to
+  CONFIG_SENSORS_SSP_UNBOUND. With the correct patch the download still
+  fails, and enabling the BBD SSI packet log (echo SSI:DEBUG=1 >
+  /dev/bbd_control) shows the real error: spi_sync returns -110
+  (ETIMEDOUT) - the hub stops answering mid-download, so the SPI
+  transfers never complete and the reliable transport retries until
+  lhd crashes. The next thing to check is the hub response handshake
+  (mcu_req/mcu_resp GPIOs) and the SSP power-cycle between attempts.
+  Note: the BBD hex packet log (SSI:DEBUG=1) is compiled only with
+  CONFIG_BCM_GPS_SPI_DRIVER, which our kernel config does not set, so
+  the runtime control string had no effect; enabling it needs a config
+  change and rebuild. The SPI driver's own messages (frame stats,
+  spi_sync -110) are visible without it.
+  GPIO handshake observed during a download run: mcu_power=1,
+  MCU RESP (gpm11-0) stays high (the hub is awake as bcm4773_hello()
+  expects), MCU REQ (gpb1-0, AP output) toggles, SHUB INT (gpa4-0)
+  never asserts. So the hub is powered and awake, but stops answering
+  the SPI flow-control frames mid-download; no interrupt is raised.
+  Further detail: g_bcm_bitrate=12000 is only an informational
+  constant; ssi_fc=3 (flow control enabled), ssi_mode=1 (full duplex),
+  ssi_len=2. The spi_sync timeouts happen on the tiny 5-byte control
+  frame that asks the hub for flow-control credit, and the FC failure
+  counters climb - consistent with the hub asserting after an RX
+  overrun because our flow-control exchange stops working partway
+  through the download. The DMA AXI wrapper properties are present in
+  our DTS, so that earlier lead is confirmed done. Remaining variables:
+  DMA vs PIO for the SSP transfers (dropping the dmas properties in the
+  DTS forces PIO), and the FC credit handling itself.
+
+## Light sensor topology + v127 (2026-12-22)
+
+- **exynos2400-mainline reference**: commit `c9fc26a0d` ("enable IMU, mag,
+  baro, ALS/prox, and Hall sensor") bypasses the S24's in-SoC CHUB: it puts
+  `i2c-gpio` buses on the SoC pins the CHUB normally owns (`gph6`/`gph1` under
+  `pinctrl_chubvts`/`pinctrl_vts`) and hangs LSM6DSV, AK09918, LPS22DF and an
+  STK33F11 ALS/prox directly off the AP, with S2MPS27 LDO14 as the always-on
+  1.8 V sensor rail. `drivers/iio/light/stk3310.c` was extended for the
+  STK33F11 there.
+- **Why it does not transfer to t2s**: the sensorhub is the *external*
+  BCM47755 on SPI, and the light/prox, accel/gyro, mag and baro sensors hang
+  off the hub's own I2C - not off Exynos pins. `i2c-gpio` has nothing to drive.
+  The front ALS/prox therefore remains gated by the hub patch download.
+- **AP-reachable light sensor on t2s**: AMS TSL2510 (`als_rear@29`) on
+  hsi2c@105b0000 (the NFC bus, same bus as pn547@2b), `i2c_1p8` = S2MPS23
+  LDO26 (`nfc_pvdd`), plus SX9360 (capacitive prox) elsewhere. The TSL2510 is
+  a rear-camera ALS/flicker sensor, not the auto-brightness ALS.
+- **v127**: new `kernel/drivers/light-tsl2510/t2s_tsl2510.c` IIO driver
+  (power, ID 0x5C, vendor ALS init: 781 us sample time, AGC, 50 ms
+  integration, gain 16k, lux formula `coef_a=61 coef_b=45`) + DT node in
+  `exynos2100-t2s-firstlight-v127.dts` + `kernel/config/t2s-light.fragment`
+  (`CONFIG_T2S_TSL2510`). Driver compiles clean; not yet tested on hardware.
+- **Hub debug**: `bbdpl/Kconfig` is now sourced by build.sh, so
+  `CONFIG_BCM_GPS_SPI_DRIVER=y` can be set (t2s-gyro.fragment). That makes the
+  runtime control string `SSI:DEBUG=1` (`/dev/bbd_control`) effective, giving
+  TX/RX hex dumps of every SSP SPI frame including the failing 5-byte FC
+  frame. Debug image: `artifacts/boot-mainline126hubdebug.img`
+  (sha256 24f218db...f6d3).
+
+### TSL2510 digging (2026-12-22, later)
+
+- The TSL2510 is real on t2s: the stock Android userland (DDB dump of an S21+)
+  has `/dev/als_rear`, an input device named `als_rear`, the `tsl2510` module
+  and a `tsl2510_wq` thread; the HAL loads `sensors.bio.so` for it. It is the
+  rear-camera ALS/flicker sensor ("Rear ALS" in the sensor list), not the
+  auto-brightness ALS (that one is TMD4912 behind the BCM47755 hub).
+- Stock source confirms the DT: `t2s_eur_openx_w01_r18.dts` fragment@46 puts
+  `als_rear@29` (compatible "ams,tsl2510") on the NFC hsi2c controller at
+  400 kHz, `vdd_1p8` = S2MPS23 LDO20 (ctrl 0x58) and `i2c_1p8` = LDO26
+  (nfc_pvdd). INT is gpa2-7, LED_EN gpg0-4, FLASH_EN gpb5-3.
+- LDO20 support was added to `t2s_s2mps23_ldo25` (compatible
+  "t2s,s2mps23-ldo20"). On the phone the enable readback is 0xEC = enable
+  bits set + 1.8 V - exactly the value LDO26 shows while powering working NFC.
+  So the chip has both documented rails.
+- Still no I2C response: `i2cdetect -y -r 3` shows only the NFC chip (0x2b,
+  UU); 0x29 and 0x39 both NAK. The driver probes and powers, then
+  `failed to read chip ID`.
+- Open leads, in order:
+  1. The stock bus node sets `samsung,scl-clk-stretching`,
+     `samsung,check-transdone-int` and `samsung,reset-before-trans`; the
+     mainline `i2c-exynos5` driver implements none of them. The stock driver's
+     stretch handling waits for MASTER_ST_INIT after each transfer, which a
+     slow optical sensor can need. Next test: add the stretch wait (or test
+     the ALS with an i2c-gpio bit-banged bus on the same pins).
+  2. Configure gpa2-7 as EINT input (stock pinctrl "default"/"idle") and
+     request it in the driver.
+  3. Verify with i2c-gpio at 100 kHz on the same pins (requires temporarily
+     disabling the NFC bus) to separate controller timing from chip/power.
+- Phone went offline (suspend) in the middle of the hardware work; all of the
+  above is ready to continue when it is reachable again.

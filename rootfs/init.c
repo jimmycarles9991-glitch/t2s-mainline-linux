@@ -135,6 +135,7 @@ static void page(const char *title)
 	out("\033[2J\033[H=== "); out(title); out(" ===\n");
 }
 static char *bb_env[] = { "PATH=/bin:/sbin", 0 };
+
 /* v5.0: /go is created by /rootfs.sh once the Arch tarball is unpacked into /newroot: pid 1 then execs busybox switch_root. */
 static void check_go(void)
 {

@@ -174,7 +174,8 @@ static void t2s_cpufreq_exit(struct cpufreq_policy *policy)
 static struct cpufreq_driver t2s_cpufreq_driver = {
 	.name		= "t2s-acpm-cpufreq",
 	.flags		= CPUFREQ_NEED_INITIAL_FREQ_CHECK |
-			  CPUFREQ_HAVE_GOVERNOR_PER_POLICY,
+			  CPUFREQ_HAVE_GOVERNOR_PER_POLICY |
+			  CPUFREQ_IS_COOLING_DEV,
 	.verify		= cpufreq_generic_frequency_table_verify,
 	.target_index	= t2s_cpufreq_target_index,
 	.get		= t2s_cpufreq_get,
